@@ -21,10 +21,10 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Restore dependencies
-        run: dotnet restore LocalCrypto.csproj -r win-x64
+        run: dotnet restore LocalCrypt.csproj -r win-x64
 
       - name: Publish Windows x64
-        run: dotnet publish LocalCrypto.csproj --no-restore -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o ./publish
+        run: dotnet publish LocalCrypt.csproj --no-restore -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o ./publish
 
       - name: Build Windows Installer (Inno Setup)
         shell: pwsh
@@ -33,11 +33,11 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          & $iscc packaging\LocalCrypto.iss
+          & $iscc packaging\LocalCrypt.iss
 
       - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LocalCrypto-win-x64
-          path: ./dist/LocalCrypto-Setup-1.0.0.exe
+          name: LocalCrypt-win-x64
+          path: ./dist/LocalCrypt-Setup-1.0.0.exe
           if-no-files-found: error

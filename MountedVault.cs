@@ -6,7 +6,7 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
-namespace LocalCrypto
+namespace LocalCrypt
 {
     public sealed class MountedVault : IDisposable
     {
@@ -37,7 +37,7 @@ namespace LocalCrypto
 
             PlainCacheFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CiaoDev", "LocalCrypto", "Mount", Guid.NewGuid().ToString("N"));
+                "CiaoDev", "LocalCrypt", "Mount", Guid.NewGuid().ToString("N"));
 
             try
             {
@@ -154,7 +154,7 @@ namespace LocalCrypto
                 bool backupReady = false;
                 try
                 {
-                    tempRoot = Path.Combine(Path.GetTempPath(), "CiaoDev_LocalCrypto", Guid.NewGuid().ToString("N"));
+                    tempRoot = Path.Combine(Path.GetTempPath(), "CiaoDev_LocalCrypt", Guid.NewGuid().ToString("N"));
                     string tempStaging = Path.Combine(tempRoot, "staging");
                     string backupRoot = Path.Combine(tempRoot, "backup");
                     Directory.CreateDirectory(tempStaging);

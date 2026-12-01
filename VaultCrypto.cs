@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace LocalCrypto
+namespace LocalCrypt
 {
     public class VaultMetadata
     {
@@ -18,7 +18,7 @@ namespace LocalCrypto
     public static class VaultCrypto
     {
         private const int Iterations = 600_000;
-        public const string MetaFileName = ".localcrypto";
+        public const string MetaFileName = ".localcrypt";
         public const string LockTriggerFileName = "!Blocca Disco.cmd";
 
         public static bool IsVault(string folderPath) =>
@@ -185,7 +185,7 @@ namespace LocalCrypto
         {
             string stagingRoot = Path.Combine(
                 Path.GetTempPath(),
-                "CiaoDev_LocalCrypto",
+                "CiaoDev_LocalCrypt",
                 "encrypt-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(stagingRoot);
 

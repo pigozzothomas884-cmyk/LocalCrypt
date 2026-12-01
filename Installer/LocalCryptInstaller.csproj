@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace LocalCryptoInstaller
+namespace LocalCryptInstaller
 {
     internal static class Program
     {
@@ -36,7 +36,7 @@ namespace LocalCryptoInstaller
 
         public SetupForm()
         {
-            Text = "LocalCrypto Setup — CiaoDev™";
+            Text = "LocalCrypt Setup — CiaoDev™";
             AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(460, 295);
             StartPosition = FormStartPosition.CenterScreen;
@@ -57,7 +57,7 @@ namespace LocalCryptoInstaller
 
             var lblTitle = new Label
             {
-                Text = "Installa LocalCrypto",
+                Text = "Installa LocalCrypt",
                 Font = new Font("Segoe UI", 16f, FontStyle.Bold),
                 ForeColor = TextPrimary,
                 Location = new Point(26, 40),
@@ -159,44 +159,44 @@ namespace LocalCryptoInstaller
 
             string installDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CiaoDev", "LocalCrypto");
-            string exePath = Path.Combine(installDir, "LocalCrypto.exe");
+                "CiaoDev", "LocalCrypt");
+            string exePath = Path.Combine(installDir, "LocalCrypt.exe");
 
             await Task.Run(() =>
             {
-                foreach (var p in Process.GetProcessesByName("LocalCrypto"))
+                foreach (var p in Process.GetProcessesByName("LocalCrypt"))
                 {
                     try { p.Kill(); p.WaitForExit(2000); } catch { }
                 }
 
                 Directory.CreateDirectory(installDir);
 
-                using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("LocalCrypto.exe")!;
+                using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("LocalCrypt.exe")!;
                 using var fs = File.Create(exePath);
                 stream.CopyTo(fs);
             });
 
             _progress.Value = 70;
 
-            using (var uninstKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\CiaoDev_LocalCrypto"))
+            using (var uninstKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\CiaoDev_LocalCrypt"))
             {
-                uninstKey.SetValue("DisplayName", "LocalCrypto");
+                uninstKey.SetValue("DisplayName", "LocalCrypt");
                 uninstKey.SetValue("Publisher", "CiaoDev");
                 uninstKey.SetValue("DisplayVersion", "1.0.0");
                 uninstKey.SetValue("DisplayIcon", exePath);
                 uninstKey.SetValue("InstallLocation", installDir);
-                uninstKey.SetValue("UninstallString", $"powershell -NoProfile -Command \"Stop-Process -Name LocalCrypto -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force '{installDir}'; Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CiaoDev_LocalCrypto' -Force\"");
+                uninstKey.SetValue("UninstallString", $"powershell -NoProfile -Command \"Stop-Process -Name LocalCrypt -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force '{installDir}'; Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CiaoDev_LocalCrypt' -Force\"");
             }
 
             if (_chkStartup.Checked)
             {
                 using var runKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-                runKey.SetValue("LocalCrypto", $"\"{exePath}\"");
+                runKey.SetValue("LocalCrypt", $"\"{exePath}\"");
             }
 
-            CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "LocalCrypto.lnk"), exePath);
+            CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "LocalCrypt.lnk"), exePath);
             if (_chkDesktop.Checked)
-                CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "LocalCrypto.lnk"), exePath);
+                CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "LocalCrypt.lnk"), exePath);
 
             _progress.Value = 100;
             Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });

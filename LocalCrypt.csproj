@@ -7,9 +7,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
 
-    <AssemblyName>LocalCrypto</AssemblyName>
-    <RootNamespace>LocalCrypto</RootNamespace>
-    <Product>LocalCrypto</Product>
+    <AssemblyName>LocalCrypt</AssemblyName>
+    <RootNamespace>LocalCrypt</RootNamespace>
+    <Product>LocalCrypt</Product>
     <Company>CiaoDev</Company>
     <Authors>CiaoDev</Authors>
     <Copyright>Copyright (c) 2026 CiaoDev</Copyright>

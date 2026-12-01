@@ -1,4 +1,4 @@
-# LocalCrypto
+# LocalCrypt
 
 [Italiano](#italiano) | [English](#english)
 
@@ -7,20 +7,20 @@
 <a id="italiano"></a>
 ## Italiano
 
-Applicazione per Windows (system tray, .NET 8) che cifra cartelle locali e le monta come unità virtuale privata. Nessun server, nessun account, nessun aggiornamento forzato.
+LocalCrypt è un'applicazione per Windows (system tray, .NET 8) che cifra cartelle locali e le monta come unità virtuale privata. Nessun server, nessun account, nessun aggiornamento forzato.
 
 ### Filosofia
 
 - **Nessun server.** Tutto avviene sul tuo PC. Non esiste un backend che possa raccogliere dati, chiavi o statistiche.
 - **Nessun aggiornamento forzato.** Se una versione ti funziona, tienila. Se vuoi aggiornare, scarichi la versione più recente dalla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypto/releases) e la installi tu, quando vuoi.
 - **Nessun abbonamento.** Software libero con licenza MIT.
-- **Vault portabile.** La cartella cifrata è autosufficiente: puoi metterla dove vuoi (disco, chiavetta, cartella sincronizzata su cloud) e sbloccarla da qualsiasi PC con LocalCrypto installato, usando la password o la chiave di recupero.
+- **Vault portabile.** La cartella cifrata è autosufficiente: puoi metterla dove vuoi (disco, chiavetta, cartella sincronizzata su cloud) e sbloccarla da qualsiasi PC con LocalCrypt installato, usando la password o la chiave di recupero.
 
 ### Cosa fa
 
-LocalCrypto protegge qualsiasi cartella locale (incluse quelle sincronizzate con servizi cloud) cifrando sia i contenuti sia i nomi e i percorsi dei file. Da sbloccata, la cartella si usa come un normale disco (`V:`–`Z:`), senza condivisioni di rete.
+LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con servizi cloud) cifrando sia i contenuti sia i nomi e i percorsi dei file. Da sbloccata, la cartella si usa come un normale disco (`V:`–`Z:`), senza condivisioni di rete.
 
-- **Cifratura in-place**: crea un nuovo vault oppure cifra una cartella esistente. I file diventano blob `.lc` e i metadati stanno nel file `.localcrypto`.
+- **Cifratura in-place**: crea un nuovo vault oppure cifra una cartella esistente. I file diventano blob `.lc` e i metadati stanno nel file `.localcrypt`.
 - **Crittografia**: AES-256-GCM per contenuti, percorsi relativi e master key; PBKDF2-SHA512 (600.000 iterazioni) con salt casuale per derivare le chiavi da password e chiave di recupero.
 - **Montaggio come unità locale** tramite `DefineDosDevice`, con apertura automatica di Esplora File.
 - **Sincronizzazione automatica**: le modifiche fatte nell'unità montata vengono ri-cifrate nella cartella protetta.
@@ -33,7 +33,7 @@ LocalCrypto protegge qualsiasi cartella locale (incluse quelle sincronizzate con
 2. Scarica l'installer della versione che preferisci.
 3. *(Consigliato)* Verifica l'hash SHA-256 del file con quello indicato nella release:
    ```powershell
-   Get-FileHash .\LocalCrypto-Setup.exe -Algorithm SHA256
+   Get-FileHash .\LocalCrypt-Setup-1.0.0.exe -Algorithm SHA256
    ```
 4. Esegui l'installer.
 
@@ -61,7 +61,7 @@ dotnet run
 - **Residui della cache temporanea.** Mentre il vault è montato, i file in uso risiedono in una cache locale in chiaro. In caso di crash o spegnimento improvviso la cache potrebbe non essere eliminata, e sui dischi SSD frammenti di file cancellati possono restare recuperabili.
 - **Attacchi alla password.** Chi possiede la cartella del vault può provare a indovinare la password offline. PBKDF2 rallenta l'attacco ma non lo impedisce: usa una passphrase lunga e unica.
 
-LocalCrypto non è stato sottoposto a un audit di sicurezza indipendente. Per dati critici valuta anche strumenti già verificati dalla comunità.
+LocalCrypt non è stato sottoposto a un audit di sicurezza indipendente. Per dati critici valuta anche strumenti già verificati dalla comunità.
 
 ### Avvertenze d'uso
 
@@ -74,20 +74,20 @@ LocalCrypto non è stato sottoposto a un audit di sicurezza indipendente. Per da
 <a id="english"></a>
 ## English
 
-A Windows system tray app (.NET 8) that encrypts local folders and mounts them as a private virtual drive. No server, no account, no forced updates.
+LocalCrypt is a Windows system tray app (.NET 8) that encrypts local folders and mounts them as a private virtual drive. No server, no account, no forced updates.
 
 ### Philosophy
 
 - **No server.** Everything happens on your PC. There is no backend that could collect data, keys or statistics.
 - **No forced updates.** If a version works for you, keep it. If you want to upgrade, download the latest version from the [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypto/releases) page and install it whenever you like.
 - **No subscription.** Free software under the MIT license.
-- **Portable vault.** The encrypted folder is self-contained: put it anywhere (disk, USB stick, cloud-synced folder) and unlock it from any PC with LocalCrypto installed, using your password or recovery key.
+- **Portable vault.** The encrypted folder is self-contained: put it anywhere (disk, USB stick, cloud-synced folder) and unlock it from any PC with LocalCrypt installed, using your password or recovery key.
 
 ### What it does
 
-LocalCrypto protects any local folder (including folders synced with cloud services) by encrypting both file contents and file names/paths. Once unlocked, the folder works like a regular drive (`V:`–`Z:`), with no network shares involved.
+LocalCrypt protects any local folder (including folders synced with cloud services) by encrypting both file contents and file names/paths. Once unlocked, the folder works like a regular drive (`V:`–`Z:`), with no network shares involved.
 
-- **In-place encryption**: create a new vault or encrypt an existing folder. Files become `.lc` blobs, and metadata lives in the `.localcrypto` file.
+- **In-place encryption**: create a new vault or encrypt an existing folder. Files become `.lc` blobs, and metadata lives in the `.localcrypt` file.
 - **Cryptography**: AES-256-GCM for contents, relative paths and the master key; PBKDF2-SHA512 (600,000 iterations) with a random salt to derive keys from the password and the recovery key.
 - **Mounting as a local drive** via `DefineDosDevice`, automatically opening File Explorer.
 - **Automatic sync**: changes made on the mounted drive are re-encrypted into the protected folder.
@@ -100,7 +100,7 @@ LocalCrypto protects any local folder (including folders synced with cloud servi
 2. Download the installer for the version you prefer.
 3. *(Recommended)* Verify the file's SHA-256 hash against the one listed in the release:
    ```powershell
-   Get-FileHash .\LocalCrypto-Setup.exe -Algorithm SHA256
+   Get-FileHash .\LocalCrypt-Setup-1.0.0.exe -Algorithm SHA256
    ```
 4. Run the installer.
 
@@ -128,7 +128,7 @@ dotnet run
 - **Leftovers of the temporary cache.** While the vault is mounted, files in use live in a plaintext local cache. After a crash or sudden shutdown the cache may not be deleted, and on SSDs fragments of deleted files may remain recoverable.
 - **Password attacks.** Anyone holding the vault folder can try to guess the password offline. PBKDF2 slows an attack down but does not prevent it: use a long, unique passphrase.
 
-LocalCrypto has not undergone an independent security audit. For critical data, consider also community-vetted tools.
+LocalCrypt has not undergone an independent security audit. For critical data, consider also community-vetted tools.
 
 ### Usage warnings
 

@@ -9,11 +9,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace LocalCrypto
+namespace LocalCrypt
 {
     internal static class Program
     {
-        private const string PipeName = "CiaoDev_LocalCrypto_ControlPipe";
+        private const string PipeName = "CiaoDev_LocalCrypt_ControlPipe";
         private static Mutex? _singleInstanceMutex;
 
         [STAThread]
@@ -21,7 +21,7 @@ namespace LocalCrypto
         {
             bool isLockCommand = args.Any(a => a.Equals("--lock", StringComparison.OrdinalIgnoreCase));
 
-            _singleInstanceMutex = new Mutex(true, "Local\\CiaoDev_LocalCrypto_SingleInstance", out bool createdNew);
+            _singleInstanceMutex = new Mutex(true, "Local\\CiaoDev_LocalCrypt_SingleInstance", out bool createdNew);
 
             if (!createdNew)
             {
@@ -84,7 +84,7 @@ namespace LocalCrypto
 
         public MainForm(string pipeName)
         {
-            Text = "LocalCrypto";
+            Text = "LocalCrypt";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Shield;
             AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(600, 620);
@@ -102,7 +102,7 @@ namespace LocalCrypto
             _trayIcon = new NotifyIcon
             {
                 Icon = Icon,
-                Text = "LocalCrypto",
+                Text = "LocalCrypt",
                 Visible = true
             };
             _trayIcon.DoubleClick += (_, _) => RestoreWindow();
@@ -132,10 +132,10 @@ namespace LocalCrypto
                     Hide();
                     _trayIcon.ShowBalloonTip(
                         2000,
-                        "LocalCrypto resta attivo",
+                        "LocalCrypt resta attivo",
                         _activeVault == null
                             ? "L'app è ancora disponibile nell'area di notifica."
-                            : $"Il disco {_activeVault.DriveLetter} resta montato. Apri LocalCrypto dall'area di notifica per gestirlo.",
+                            : $"Il disco {_activeVault.DriveLetter} resta montato. Apri LocalCrypt dall'area di notifica per gestirlo.",
                         ToolTipIcon.Info);
                     return;
                 }
@@ -193,7 +193,7 @@ namespace LocalCrypto
             }, 0, 0);
             header.Controls.Add(new Label
             {
-                Text = "LocalCrypto",
+                Text = "LocalCrypt",
                 Font = new Font(Font, FontStyle.Bold),
                 AutoSize = true,
                 Anchor = AnchorStyles.Left
@@ -517,7 +517,7 @@ namespace LocalCrypto
 
             if (string.IsNullOrWhiteSpace(_txtSecret.Text) || _txtSecret.Text.Length < 6)
             {
-                MessageBox.Show("Inserisci una password di almeno 6 caratteri.", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Inserisci una password di almeno 6 caratteri.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -526,7 +526,7 @@ namespace LocalCrypto
             {
                 var confirm = MessageBox.Show(
                     "I file esistenti nella cartella verranno cifrati sul posto. Continuare?",
-                    "LocalCrypto",
+                    "LocalCrypt",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question);
 
@@ -561,14 +561,14 @@ namespace LocalCrypto
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Impossibile cifrare la cartella:\n{ex.Message}", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Impossibile cifrare la cartella:\n{ex.Message}", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private void ShowRecoveryKeyDialog(string recoveryKey, string diskName)
         {
             string sheet =
-                "LOCALCRYPTO — CHIAVE DI RECUPERO\r\n" +
+                "LOCALCRYPT — CHIAVE DI RECUPERO\r\n" +
                 $"Disco: {diskName}\r\n" +
                 $"Data : {DateTime.Now:dd/MM/yyyy HH:mm}\r\n\r\n" +
                 $"{recoveryKey}\r\n";
@@ -663,7 +663,7 @@ namespace LocalCrypto
 
             if (string.IsNullOrWhiteSpace(_txtSecret.Text))
             {
-                MessageBox.Show("Inserisci la password.", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Inserisci la password.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -692,15 +692,15 @@ namespace LocalCrypto
             }
             catch (CryptographicException)
             {
-                MessageBox.Show("Credenziali non valide.", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Credenziali non valide.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (IOException ex)
             {
-                MessageBox.Show($"Impossibile montare il disco:\n{ex.Message}", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Impossibile montare il disco:\n{ex.Message}", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Impossibile sbloccare il disco:\n{ex.Message}", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show($"Impossibile sbloccare il disco:\n{ex.Message}", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -708,7 +708,7 @@ namespace LocalCrypto
         {
             if (string.IsNullOrEmpty(_selectedFolder) || !VaultCrypto.IsVault(_selectedFolder) || string.IsNullOrWhiteSpace(_txtSecret.Text))
             {
-                MessageBox.Show("Inserisci prima la chiave di recupero.", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Inserisci prima la chiave di recupero.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -720,11 +720,11 @@ namespace LocalCrypto
             {
                 VaultCrypto.ResetPasswordWithRecovery(_selectedFolder, _txtSecret.Text, newPwd);
                 ToggleRecoveryMode();
-                MessageBox.Show("Password aggiornata.", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Password aggiornata.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch
             {
-                MessageBox.Show("Chiave di recupero non valida.", "LocalCrypto", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Chiave di recupero non valida.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -795,7 +795,7 @@ namespace LocalCrypto
             {
                 MessageBox.Show(
                     "Sincronizzazione fallita. Il disco resta montato per evitare la perdita di dati. Chiudere le applicazioni che usano i file e riprovare.",
-                    "LocalCrypto",
+                    "LocalCrypt",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
                 return;

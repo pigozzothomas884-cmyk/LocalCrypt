@@ -1,17 +1,17 @@
 [Setup]
 AppId={{8F4C2A1E-7B3D-4E9A-9C1F-2D6E8A4B5C30}
-AppName=LocalCrypto
+AppName=LocalCrypt
 AppVersion=1.0.0
 AppPublisher=CiaoDev
-DefaultDirName={localappdata}\Programs\LocalCrypto
-DefaultGroupName=LocalCrypto
+DefaultDirName={localappdata}\Programs\LocalCrypt
+DefaultGroupName=LocalCrypt
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\InstallerIcon.ico
-UninstallDisplayIcon={app}\LocalCrypto.exe
+UninstallDisplayIcon={app}\LocalCrypt.exe
 OutputDir=..\dist
-OutputBaseFilename=LocalCrypto-Setup-1.0.0
+OutputBaseFilename=LocalCrypt-Setup-1.0.0
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -27,9 +27,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\LocalCrypto"; Filename: "{app}\LocalCrypto.exe"
-Name: "{group}\{cm:UninstallProgram,LocalCrypto}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\LocalCrypto"; Filename: "{app}\LocalCrypto.exe"; Tasks: desktopicon
+Name: "{group}\LocalCrypt"; Filename: "{app}\LocalCrypt.exe"
+Name: "{group}\{cm:UninstallProgram,LocalCrypt}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\LocalCrypt"; Filename: "{app}\LocalCrypt.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\LocalCrypto.exe"; Description: "{cm:LaunchProgram,LocalCrypto}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\LocalCrypt.exe"; Description: "{cm:LaunchProgram,LocalCrypt}"; Flags: nowait postinstall skipifsilent
