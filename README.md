@@ -12,7 +12,7 @@ LocalCrypt è un'applicazione per Windows (system tray, .NET 8) che cifra cartel
 ### Filosofia
 
 - **Nessun server.** Tutto avviene sul tuo PC. Non esiste un backend che possa raccogliere dati, chiavi o statistiche.
-- **Nessun aggiornamento forzato.** Se una versione ti funziona, tienila. Se vuoi aggiornare, scarichi la versione più recente dalla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypto/releases) e la installi tu, quando vuoi.
+- **Nessun aggiornamento forzato.** Se una versione ti funziona, tienila. Se vuoi aggiornare, scarichi la versione più recente dalla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases) e la installi tu, quando vuoi.
 - **Nessun abbonamento.** Software libero con licenza MIT.
 - **Vault portabile.** La cartella cifrata è autosufficiente: puoi metterla dove vuoi (disco, chiavetta, cartella sincronizzata su cloud) e sbloccarla da qualsiasi PC con LocalCrypt installato, usando la password o la chiave di recupero.
 
@@ -29,7 +29,7 @@ LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con 
 
 ### Download e installazione
 
-1. Vai alla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypto/releases).
+1. Vai alla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases).
 2. Scarica l'installer della versione che preferisci.
 3. *(Consigliato)* Verifica l'hash SHA-256 del file con quello indicato nella release:
    ```powershell
@@ -79,7 +79,7 @@ LocalCrypt is a Windows system tray app (.NET 8) that encrypts local folders and
 ### Philosophy
 
 - **No server.** Everything happens on your PC. There is no backend that could collect data, keys or statistics.
-- **No forced updates.** If a version works for you, keep it. If you want to upgrade, download the latest version from the [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypto/releases) page and install it whenever you like.
+- **No forced updates.** If a version works for you, keep it. If you want to upgrade, download the latest version from the [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases) page and install it whenever you like.
 - **No subscription.** Free software under the MIT license.
 - **Portable vault.** The encrypted folder is self-contained: put it anywhere (disk, USB stick, cloud-synced folder) and unlock it from any PC with LocalCrypt installed, using your password or recovery key.
 
@@ -96,7 +96,7 @@ LocalCrypt protects any local folder (including folders synced with cloud servic
 
 ### Download and install
 
-1. Go to the [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypto/releases) page.
+1. Go to the [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases) page.
 2. Download the installer for the version you prefer.
 3. *(Recommended)* Verify the file's SHA-256 hash against the one listed in the release:
    ```powershell
