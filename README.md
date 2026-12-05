@@ -28,6 +28,7 @@ LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con 
 - **Windows Hello/TPM opzionale** per lo sblocco su questo dispositivo; password e chiave di recupero restano il metodo portabile.
 - **Sblocco dalla Home**: fai doppio clic su un volume per aprire le opzioni password o Windows Hello; la scheda di recupero consente di cambiare password e genera una nuova chiave di recupero, invalidando quella precedente.
 - **Vault spostati**: se la cartella registrata non è disponibile, la Home mostra lo stato e permette di ricollegare il vault senza perdere la lettera assegnata.
+- **Prima creazione senza preparazione manuale**: per default LocalCrypt crea `Documenti\LocalCrypt\<Nome volume>` quando avvii la cifratura; puoi cambiare la cartella padre oppure scegliere esplicitamente di cifrare sul posto una cartella esistente.
 - **Blocco automatico** dopo 60 secondi e richiesta di blocco differita fino alla fine delle operazioni I/O attive.
 - **Chiave di recupero** per sbloccare il vault o reimpostare la password.
 - **Gestione della chiave**: buffer nativo bloccato in RAM, protetto con `CryptProtectMemory` e azzerato dopo l'uso o lo smontaggio.
@@ -108,6 +109,7 @@ LocalCrypt protects any local folder (including folders synced with cloud servic
 - **Optional Windows Hello/TPM** for device-local unlock; password and recovery key remain the portable fallback.
 - **Unlock from Home**: double-click a volume to choose password or Windows Hello; the recovery tab changes the password and creates a new recovery key, invalidating the previous one.
 - **Moved vaults**: if a registered folder is unavailable, Home shows its status and lets you relink the vault without losing its assigned drive letter.
+- **No manual folder setup**: by default, LocalCrypt creates `Documents\LocalCrypt\<Volume name>` when encryption starts; you can choose another parent folder or explicitly encrypt an existing folder in place.
 - **Auto-lock** after 60 seconds, deferred until active I/O callbacks finish.
 - **Recovery key** to unlock the vault or reset the password.
 - **Key handling**: native locked RAM buffer protected with `CryptProtectMemory` and zeroed after use or unmount.

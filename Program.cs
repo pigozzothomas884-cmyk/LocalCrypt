@@ -77,11 +77,13 @@ public sealed class MainForm : Form
     private readonly TextBox _vaultName;
     private readonly TextBox _masterPassword;
     private readonly ComboBox _driveLetter;
+    private readonly CheckBox _encryptExistingFolder;
     private readonly CheckBox _enableHello;
     private readonly Label _helloStatus;
     private readonly Label _runtimeStatus;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private string _newVaultFolder = "";
+    private string _newVaultParentFolder = "";
     private int _shutdownStarted;
 
     public MainForm(string pipeName, DokanHost? dokanHost, string? dokanError)
@@ -177,15 +179,20 @@ public sealed class MainForm : Form
         homeTab.Controls.Add(homeLayout);
         _vaultCards.SizeChanged += (_, _) => ResizeVaultCards();
 
+        _newVaultParentFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "LocalCrypt");
+        _newVaultFolder = _newVaultParentFolder;
         _createFolderPath = new Label
         {
-            Text = "Seleziona o crea una cartella per il vault.",
+            Text = "",
             AutoSize = true,
             MaximumSize = new Size(720, 0),
             ForeColor = Color.DimGray,
             Margin = new Padding(3, 10, 3, 10)
         };
-        _vaultName = new TextBox { PlaceholderText = "Nome del volume", Width = 360 };
+        _vaultName = new TextBox { Text = "Nuovo volume", PlaceholderText = "Nome del volume", Width = 360 };
+        _vaultName.TextChanged += (_, _) => UpdateNewVaultPathPreview();
         _masterPassword = new TextBox
         {
             PlaceholderText = "Master password (min. 6 caratteri)",
@@ -205,6 +212,11 @@ public sealed class MainForm : Form
             AutoSize = true,
             Enabled = false
         };
+        _encryptExistingFolder = new CheckBox
+        {
+            Text = "Cifra sul posto una cartella esistente",
+            AutoSize = true
+        };
         _helloStatus = new Label { AutoSize = true, ForeColor = Color.DimGray };
 
         var createLayout = new TableLayoutPanel
@@ -213,7 +225,7 @@ public sealed class MainForm : Form
             AutoSize = true,
             Padding = new Padding(24),
             ColumnCount = 1,
-            RowCount = 8,
+            RowCount = 9,
             BackColor = Color.White
         };
         createLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -225,26 +237,42 @@ public sealed class MainForm : Form
             Margin = new Padding(3, 3, 3, 12)
         }, 0, 0);
         var folderRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
-        var chooseFolder = CreateButton("Scegli cartella...");
+        var chooseFolder = CreateButton("Scegli cartella padre...");
         chooseFolder.Click += (_, _) => ChooseNewVaultFolder();
         folderRow.Controls.Add(chooseFolder);
         folderRow.Controls.Add(_createFolderPath);
         createLayout.Controls.Add(folderRow, 0, 1);
-        createLayout.Controls.Add(new Label { Text = "Nome del volume", AutoSize = true }, 0, 2);
-        createLayout.Controls.Add(_vaultName, 0, 3);
-        createLayout.Controls.Add(new Label { Text = "Master password", AutoSize = true }, 0, 4);
-        createLayout.Controls.Add(_masterPassword, 0, 5);
+        _encryptExistingFolder.CheckedChanged += (_, _) =>
+        {
+            if (_encryptExistingFolder.Checked)
+            {
+                _newVaultFolder = "";
+                chooseFolder.Text = "Scegli cartella da cifrare...";
+                _createFolderPath.Text = "Seleziona una cartella esistente da cifrare sul posto.";
+            }
+            else
+            {
+                _newVaultFolder = _newVaultParentFolder;
+                chooseFolder.Text = "Scegli cartella padre...";
+                UpdateNewVaultPathPreview();
+            }
+        };
+        createLayout.Controls.Add(_encryptExistingFolder, 0, 2);
+        createLayout.Controls.Add(new Label { Text = "Nome del volume", AutoSize = true }, 0, 3);
+        createLayout.Controls.Add(_vaultName, 0, 4);
+        createLayout.Controls.Add(new Label { Text = "Master password", AutoSize = true }, 0, 5);
+        createLayout.Controls.Add(_masterPassword, 0, 6);
         var driveRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
         driveRow.Controls.Add(new Label { Text = "Lettera unità", AutoSize = true, Margin = new Padding(3, 7, 10, 3) });
         driveRow.Controls.Add(_driveLetter);
-        createLayout.Controls.Add(driveRow, 0, 6);
+        createLayout.Controls.Add(driveRow, 0, 7);
         var optionsRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
         optionsRow.Controls.Add(_enableHello);
         optionsRow.Controls.Add(_helloStatus);
         var create = CreateButton("Crea e cifra");
         create.Click += async (_, _) => await CreateVaultAsync();
         optionsRow.Controls.Add(create);
-        createLayout.Controls.Add(optionsRow, 0, 7);
+        createLayout.Controls.Add(optionsRow, 0, 8);
         createTab.Controls.Add(createLayout);
         tabs.TabPages.Add(homeTab);
         tabs.TabPages.Add(createTab);
@@ -259,6 +287,7 @@ public sealed class MainForm : Form
         };
         root.Controls.Add(_runtimeStatus, 0, 2);
         Controls.Add(root);
+        UpdateNewVaultPathPreview();
 
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         _refreshTimer.Tick += (_, _) => RefreshCards();
@@ -394,24 +423,116 @@ public sealed class MainForm : Form
 
     private void ChooseNewVaultFolder()
     {
-        using var dialog = new FolderBrowserDialog { Description = "Seleziona una cartella locale per il vault." };
+        var fallbackPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var initialPath = Directory.Exists(_newVaultFolder) ? _newVaultFolder : fallbackPath;
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = _encryptExistingFolder.Checked
+                ? "Seleziona la cartella esistente da cifrare sul posto."
+                : "Seleziona la cartella in cui LocalCrypt creerà il nuovo vault."
+        };
+        if (Directory.Exists(initialPath))
+            dialog.SelectedPath = initialPath;
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
 
         _newVaultFolder = dialog.SelectedPath;
-        _createFolderPath.Text = _newVaultFolder;
+        if (!_encryptExistingFolder.Checked)
+            _newVaultParentFolder = _newVaultFolder;
         if (VaultCrypto.IsVault(_newVaultFolder))
             _vaultName.Text = VaultCrypto.GetVaultName(_newVaultFolder);
-        else if (string.IsNullOrWhiteSpace(_vaultName.Text))
-            _vaultName.Text = Path.GetFileName(_newVaultFolder);
+        UpdateNewVaultPathPreview();
+    }
+
+    private void UpdateNewVaultPathPreview()
+    {
+        if (_encryptExistingFolder.Checked)
+        {
+            _createFolderPath.Text = string.IsNullOrWhiteSpace(_newVaultFolder)
+                ? "Seleziona una cartella esistente da cifrare sul posto."
+                : _newVaultFolder;
+            return;
+        }
+
+        var volumeName = string.IsNullOrWhiteSpace(_vaultName.Text)
+            ? "Nuovo volume"
+            : _vaultName.Text.Trim();
+        _createFolderPath.Text = Path.Combine(_newVaultFolder, volumeName);
     }
 
     private async Task CreateVaultAsync()
     {
-        if (string.IsNullOrWhiteSpace(_newVaultFolder) || !Directory.Exists(_newVaultFolder))
+        if (string.IsNullOrWhiteSpace(_newVaultFolder)
+            || (_encryptExistingFolder.Checked && !Directory.Exists(_newVaultFolder)))
         {
-            MessageBox.Show("Seleziona prima una cartella valida.", "LocalCrypt",
+            MessageBox.Show(_encryptExistingFolder.Checked
+                    ? "Seleziona una cartella esistente da cifrare."
+                    : "Seleziona la cartella padre in cui creare il vault.",
+                "LocalCrypt",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var vaultName = string.IsNullOrWhiteSpace(_vaultName.Text)
+            ? "Nuovo volume"
+            : _vaultName.Text.Trim();
+        if (vaultName is "." or ".."
+            || vaultName.EndsWith(".", StringComparison.Ordinal)
+            || vaultName.EndsWith(" ", StringComparison.Ordinal)
+            || vaultName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            MessageBox.Show("Scegli un nome volume valido, senza caratteri riservati o punti/spazi finali.",
+                "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var selectedFolder = Path.GetFullPath(_newVaultFolder);
+        if (VaultCrypto.IsVault(selectedFolder))
+        {
+            var existingDrive = _driveLetter.SelectedItem?.ToString() ?? "V:";
+            if (IsDriveInUse(existingDrive))
+            {
+                MessageBox.Show($"L'unità {existingDrive} è già assegnata a un vault registrato.",
+                    "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            _catalog.AddOrUpdate(selectedFolder, existingDrive);
+            _masterPassword.Clear();
+            RefreshCards();
+            MessageBox.Show("Vault aggiunto alla Home.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var vaultFolder = _encryptExistingFolder.Checked
+            ? selectedFolder
+            : Path.Combine(selectedFolder, vaultName);
+        if (VaultCrypto.IsVault(vaultFolder))
+        {
+            var existingDrive = _driveLetter.SelectedItem?.ToString() ?? "V:";
+            if (IsDriveInUse(existingDrive))
+            {
+                MessageBox.Show($"L'unità {existingDrive} è già assegnata a un vault registrato.",
+                    "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            _catalog.AddOrUpdate(vaultFolder, existingDrive);
+            _masterPassword.Clear();
+            RefreshCards();
+            MessageBox.Show("Vault aggiunto alla Home.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var hasItems = Directory.Exists(vaultFolder)
+            && Directory.EnumerateFileSystemEntries(vaultFolder).Any();
+        if (hasItems && !_encryptExistingFolder.Checked)
+        {
+            MessageBox.Show(
+                "Esiste già una cartella con questo nome e contiene file. Scegli un altro nome oppure seleziona esplicitamente “Cifra sul posto una cartella esistente”.",
+                "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -420,16 +541,6 @@ public sealed class MainForm : Form
         {
             MessageBox.Show($"L'unità {drive} è già assegnata a un vault registrato.", "LocalCrypt",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        if (VaultCrypto.IsVault(_newVaultFolder))
-        {
-            _catalog.AddOrUpdate(_newVaultFolder, drive);
-            _masterPassword.Clear();
-            RefreshCards();
-            MessageBox.Show("Vault aggiunto alla Home.", "LocalCrypt",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -442,7 +553,6 @@ public sealed class MainForm : Form
             return;
         }
 
-        var hasItems = Directory.EnumerateFileSystemEntries(_newVaultFolder).Any();
         if (hasItems && MessageBox.Show(
                 "I file presenti verranno cifrati sul posto e rimossi in chiaro dalla cartella. Continuare?",
                 "LocalCrypt",
@@ -453,9 +563,6 @@ public sealed class MainForm : Form
             return;
         }
 
-        var vaultName = string.IsNullOrWhiteSpace(_vaultName.Text)
-            ? Path.GetFileName(_newVaultFolder)
-            : _vaultName.Text.Trim();
         string? credentialName = null;
         var helloCredentialCreated = false;
         var metadataCreated = false;
@@ -469,7 +576,7 @@ public sealed class MainForm : Form
             }
 
             recoveryKey = VaultCrypto.CreateVault(
-                _newVaultFolder,
+                vaultFolder,
                 vaultName,
                 password,
                 _enableHello.Checked,
@@ -478,10 +585,10 @@ public sealed class MainForm : Form
 
             if (hasItems)
             {
-                var masterKey = VaultCrypto.UnlockMasterKey(_newVaultFolder, password, isRecoveryKey: false);
+                var masterKey = VaultCrypto.UnlockMasterKey(vaultFolder, password, isRecoveryKey: false);
                 try
                 {
-                    VaultCrypto.EncryptExistingFolderInPlace(_newVaultFolder, masterKey, formatVersion: 3);
+                    VaultCrypto.EncryptExistingFolderInPlace(vaultFolder, masterKey, formatVersion: 3);
                 }
                 finally
                 {
@@ -489,7 +596,7 @@ public sealed class MainForm : Form
                 }
             }
 
-            _catalog.AddOrUpdate(_newVaultFolder, drive);
+            _catalog.AddOrUpdate(vaultFolder, drive);
             RefreshCards();
             ShowRecoveryKey(recoveryKey, vaultName);
         }

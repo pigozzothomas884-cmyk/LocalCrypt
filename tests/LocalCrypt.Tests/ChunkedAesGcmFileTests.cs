@@ -167,6 +167,27 @@ public sealed class ChunkedAesGcmFileTests
     }
 
     [Fact]
+    public void VaultCreationCreatesMissingParentAndTargetDirectories()
+    {
+        var root = CreateTestDirectory();
+        var vaultPath = Path.Combine(root, "LocalCrypt", "Nuovo volume");
+        var password = System.Text.Encoding.UTF8.GetBytes("test password");
+        try
+        {
+            Assert.False(Directory.Exists(Path.GetDirectoryName(vaultPath)!));
+
+            VaultCrypto.CreateVault(vaultPath, "Nuovo volume", password, enableTpm: false);
+
+            Assert.True(VaultCrypto.IsVault(vaultPath));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(password);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void RecoveryPasswordChangeRotatesRecoveryKeyAndInvalidatesPreviousCredentials()
     {
         var root = CreateTestDirectory();
