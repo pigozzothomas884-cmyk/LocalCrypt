@@ -30,7 +30,7 @@ LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con 
 - **Chiave di recupero** per sbloccare il vault o reimpostare la password.
 - **Gestione della chiave**: buffer nativo bloccato in RAM, protetto con `CryptProtectMemory` e azzerato dopo l'uso o lo smontaggio.
 
-Il driver Dokany è un prerequisito di sistema separato e non viene installato dall'installer per-user. Installa Dokany dal progetto [dokan-dev/dokany](https://github.com/dokan-dev/dokany); LocalCrypt avvisa se il runtime o il driver non sono disponibili.
+L'installer include il setup ufficiale Dokany x64 (v2.3.1.1000), verificato in CI con SHA-256. La casella **Installa il driver Dokany** è facoltativa e non selezionata per default; se la scegli, il setup Dokany mostra la propria procedura e Windows richiede l'approvazione UAC per installare il driver. Se rifiuti o annulli, LocalCrypt viene installato comunque ma non può montare vault. Puoi installare Dokany anche dal progetto [dokan-dev/dokany](https://github.com/dokan-dev/dokany).
 
 ### Download e installazione
 
@@ -108,7 +108,7 @@ LocalCrypt protects any local folder (including folders synced with cloud servic
 - **Recovery key** to unlock the vault or reset the password.
 - **Key handling**: native locked RAM buffer protected with `CryptProtectMemory` and zeroed after use or unmount.
 
-The Dokany driver is a separate system prerequisite and is not installed by the per-user installer. Install Dokany from [dokan-dev/dokany](https://github.com/dokan-dev/dokany); LocalCrypt warns if the runtime or driver is unavailable.
+The installer bundles the official Dokany x64 setup (v2.3.1.1000), SHA-256-verified in CI. The **Install Dokany driver** option is optional and unchecked by default; selecting it launches Dokany's own setup, and Windows requests UAC approval to install the driver. If you decline or cancel, LocalCrypt is still installed but cannot mount vaults. Dokany can also be installed separately from [dokan-dev/dokany](https://github.com/dokan-dev/dokany).
 
 ### Download and install
 

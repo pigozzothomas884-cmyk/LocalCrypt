@@ -8,5 +8,6 @@ obj/
 .vs/
 publish/
 dist/
+prerequisites/
 *.nupkg
 *.snupkg

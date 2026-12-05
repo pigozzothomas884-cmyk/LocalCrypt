@@ -22,9 +22,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "installdokan"; Description: "Installa il driver Dokany (richiede approvazione UAC)"; GroupDescription: "Componenti opzionali"; Flags: unchecked
 
 [Files]
 Source: "..\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\prerequisites\DokanSetup.exe"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\LocalCrypt"; Filename: "{app}\LocalCrypt.exe"
@@ -33,3 +35,46 @@ Name: "{autodesktop}\LocalCrypt"; Filename: "{app}\LocalCrypt.exe"; Tasks: deskt
 
 [Run]
 Filename: "{app}\LocalCrypt.exe"; Description: "{cm:LaunchProgram,LocalCrypt}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var
+  DokanInstallAttempted: Boolean;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  if not WizardIsTaskSelected('installdokan') or DokanInstallAttempted then
+    Exit;
+
+  DokanInstallAttempted := True;
+  ExtractTemporaryFile('DokanSetup.exe');
+  if not ShellExec(
+    'runas',
+    ExpandConstant('{tmp}\DokanSetup.exe'),
+    '',
+    ExpandConstant('{tmp}'),
+    SW_SHOWNORMAL,
+    ewWaitUntilTerminated,
+    ResultCode) then
+  begin
+    MsgBox(
+      'Dokany non è stato avviato (ad esempio, l''approvazione UAC è stata annullata). LocalCrypt verrà installato comunque, ma non potrà montare vault finché Dokany non sarà installato.',
+      mbInformation,
+      MB_OK);
+    Exit;
+  end;
+
+  if (ResultCode = 3010) or (ResultCode = 1641) then
+  begin
+    NeedsRestart := True;
+    Exit;
+  end;
+
+  if ResultCode <> 0 then
+    MsgBox(
+      'Il setup Dokany è terminato con codice ' + IntToStr(ResultCode) + '. LocalCrypt verrà installato comunque; il montaggio richiede Dokany.',
+      mbError,
+      MB_OK);
+end;

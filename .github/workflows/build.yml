@@ -32,6 +32,19 @@ jobs:
       - name: Publish Windows x64
         run: dotnet publish LocalCrypt.csproj --no-restore -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o ./publish
 
+      - name: Download and verify Dokany installer
+        shell: pwsh
+        run: |
+          $uri = "https://github.com/dokan-dev/dokany/releases/download/v2.3.1.1000/DokanSetup.exe"
+          $destination = "prerequisites\DokanSetup.exe"
+          $expectedSha256 = "bf602263a594f595b4fdd8c4e822172b103de93f07fd6a51a8ff69569bfd1460"
+          New-Item -ItemType Directory -Path "prerequisites" -Force | Out-Null
+          Invoke-WebRequest -Uri $uri -OutFile $destination
+          $actualSha256 = (Get-FileHash -Path $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "Dokany installer SHA-256 mismatch: $actualSha256"
+          }
+
       - name: Build Windows Installer (Inno Setup)
         shell: pwsh
         run: |

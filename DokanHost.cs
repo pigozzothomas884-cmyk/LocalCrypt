@@ -21,7 +21,7 @@ public sealed class DokanHost : IDisposable
             dokan = new Dokan(new NullLogger());
             if (dokan.DriverVersion == 0)
             {
-                error = "Il driver Dokan non è installato o non è disponibile. Installa Dokany dal sito ufficiale e riavvia LocalCrypt.";
+                error = "Il driver Dokan non è installato o non è disponibile. Reinstalla LocalCrypt scegliendo Dokany, oppure installalo dal sito ufficiale, quindi riavvia LocalCrypt.";
                 dokan.Dispose();
                 return false;
             }

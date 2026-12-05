@@ -270,13 +270,6 @@ public sealed class MainForm : Form
             Font = new Font(SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont, FontStyle.Bold),
             Margin = new Padding(12, 8, 3, 3)
         });
-        header.Controls.Add(new Label
-        {
-            Text = "Filesystem cifrato al volo",
-            AutoSize = true,
-            ForeColor = Color.DimGray,
-            Margin = new Padding(8, 10, 3, 3)
-        });
         return header;
     }
 
