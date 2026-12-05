@@ -7,5 +7,6 @@ obj/
 *.sln.docstates
 .vs/
 publish/
+dist/
 *.nupkg
 *.snupkg

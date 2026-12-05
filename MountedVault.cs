@@ -1,260 +1,255 @@
-using System;
 using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
-using Microsoft.Win32;
+using System.Threading.Tasks;
+using DokanNet;
 
-namespace LocalCrypt
+namespace LocalCrypt;
+
+public sealed class MountedVault : IDisposable
 {
-    public sealed class MountedVault : IDisposable
+    private static readonly TimeSpan AutoLockTimeout = TimeSpan.FromSeconds(60);
+
+    private readonly DokanHost _host;
+    private readonly SecureKeyBuffer _masterKey;
+    private readonly DokanVaultFileSystem _fileSystem;
+    private readonly System.Threading.Timer _autoLockTimer;
+    private readonly object _stateLock = new();
+    private readonly long _unlockTick = Environment.TickCount64;
+    private DokanInstance? _dokanInstance;
+    private int _activeOperations;
+    private int _lockWorkerRunning;
+    private bool _pendingLock;
+    private bool _disposed;
+
+    public string DriveLetter { get; }
+    public string DiskName { get; }
+    public string EncryptedFolder { get; }
+    public bool SyncSucceeded { get; private set; } = true;
+    public Exception? LastSyncError { get; private set; }
+    public int ActiveOperations => Volatile.Read(ref _activeOperations);
+
+    public bool IsPendingLock
     {
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool DefineDosDevice(uint dwFlags, string lpDeviceName, string? lpTargetPath);
-
-        private const uint DDD_REMOVE_DEFINITION = 0x00000002;
-
-        public string DriveLetter { get; }
-        public string DiskName { get; }
-        public string EncryptedFolder { get; }
-        public string PlainCacheFolder { get; }
-
-        private readonly byte[] _masterKey;
-        private readonly FileSystemWatcher _watcher;
-        private readonly System.Threading.Timer _debounceTimer;
-        private readonly object _syncLock = new();
-        private bool _isDisposing = false;
-        public bool SyncSucceeded { get; private set; } = true;
-
-        public MountedVault(string driveLetter, string diskName, string encryptedFolder, byte[] masterKey)
+        get
         {
-            DriveLetter = driveLetter.TrimEnd('\\');
-            DiskName = string.IsNullOrWhiteSpace(diskName) ? "Disco Cifrato" : diskName.Trim();
-            EncryptedFolder = encryptedFolder;
-            // The caller clears its buffer after construction; retain an owned copy for vault sync.
-            _masterKey = (byte[])masterKey.Clone();
+            lock (_stateLock)
+                return _pendingLock;
+        }
+    }
 
-            PlainCacheFolder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CiaoDev", "LocalCrypt", "Mount", Guid.NewGuid().ToString("N"));
+    public TimeSpan AutoLockRemaining
+    {
+        get
+        {
+            var elapsed = TimeSpan.FromMilliseconds(Environment.TickCount64 - _unlockTick);
+            var remaining = AutoLockTimeout - elapsed;
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+    }
 
-            try
-            {
-                VaultCrypto.DecryptAllToFolder(encryptedFolder, PlainCacheFolder, _masterKey);
-                EnsureProtectedLockTrigger();
+    public event Action<MountedVault>? StateChanged;
+    public event Action<MountedVault>? Locked;
 
-                if (!DefineDosDevice(0, DriveLetter, PlainCacheFolder))
-                    throw new IOException($"Impossibile montare l'unita' locale {DriveLetter}.");
+    public MountedVault(
+        DokanHost host,
+        string driveLetter,
+        string diskName,
+        string encryptedFolder,
+        byte[] masterKey)
+    {
+        _host = host;
+        DriveLetter = driveLetter.TrimEnd('\\', ':').ToUpperInvariant() + ":";
+        if (DriveLetter.Length != 2 || DriveLetter[0] < 'A' || DriveLetter[0] > 'Z')
+            throw new ArgumentException("Lettera unità non valida.", nameof(driveLetter));
 
-                SetDriveDisplayLabel(DriveLetter, DiskName);
+        DiskName = string.IsNullOrWhiteSpace(diskName) ? "Disco Cifrato" : diskName.Trim();
+        EncryptedFolder = Path.GetFullPath(encryptedFolder);
+        _masterKey = new SecureKeyBuffer(masterKey);
 
-                _debounceTimer = new System.Threading.Timer(_ => SyncAllToEncrypted(), null, Timeout.Infinite, Timeout.Infinite);
+        try
+        {
+            _fileSystem = new DokanVaultFileSystem(this, EncryptedFolder, _masterKey);
+            _dokanInstance = _host.Mount(DriveLetter, _fileSystem);
+            _autoLockTimer = new System.Threading.Timer(
+                _ => CheckAutoLock(),
+                null,
+                TimeSpan.FromSeconds(1),
+                TimeSpan.FromSeconds(1));
+        }
+        catch
+        {
+            _fileSystem?.Dispose();
+            _masterKey.Dispose();
+            throw;
+        }
+    }
 
-                _watcher = new FileSystemWatcher(PlainCacheFolder)
-                {
-                    IncludeSubdirectories = true,
-                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.Attributes,
-                    EnableRaisingEvents = true
-                };
+    internal IDisposable? TryBeginOperation()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed || _pendingLock)
+                return null;
 
-                _watcher.Changed += (_, e) => OnFsChanged(e.Name);
-                _watcher.Created += (_, e) => OnFsChanged(e.Name);
-                _watcher.Renamed += (_, e) => OnFsChanged(e.OldName, e.Name);
-                _watcher.Deleted += (_, e) => OnFsChanged(e.Name);
-
-                Process.Start(new ProcessStartInfo("explorer.exe", DriveLetter + "\\") { UseShellExecute = true });
-            }
-            catch
-            {
-                DefineDosDevice(DDD_REMOVE_DEFINITION, DriveLetter, null);
-                Array.Clear(_masterKey, 0, _masterKey.Length);
-                try
-                {
-                    if (Directory.Exists(PlainCacheFolder))
-                        Directory.Delete(PlainCacheFolder, recursive: true);
-                }
-                catch { }
-                throw;
-            }
+            Interlocked.Increment(ref _activeOperations);
         }
 
-        private void OnFsChanged(params string?[] names)
+        RaiseStateChanged();
+        return new OperationLease(this);
+    }
+
+    public void RequestLock()
+    {
+        lock (_stateLock)
         {
-            if (_isDisposing) return;
-
-            foreach (var n in names)
-            {
-                if (!string.IsNullOrEmpty(n) &&
-                    Path.GetFileName(n).Equals(VaultCrypto.LockTriggerFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    EnsureProtectedLockTrigger();
-                    return;
-                }
-            }
-
-            _debounceTimer.Change(400, Timeout.Infinite);
-        }
-
-        public void EnsureProtectedLockTrigger()
-        {
-            if (_isDisposing || !Directory.Exists(PlainCacheFolder)) return;
-            try
-            {
-                string triggerPath = Path.Combine(PlainCacheFolder, VaultCrypto.LockTriggerFileName);
-                string exePath = Application.ExecutablePath;
-
-                string script =
-                    "@echo off\r\n" +
-                    "cd /d %USERPROFILE%\r\n" +
-                    $"\"{exePath}\" --lock\r\n" +
-                    "exit /b 0\r\n";
-
-                if (File.Exists(triggerPath))
-                    File.SetAttributes(triggerPath, FileAttributes.Normal);
-
-                File.WriteAllText(triggerPath, script, Encoding.ASCII);
-                File.SetAttributes(triggerPath, FileAttributes.ReadOnly | FileAttributes.System);
-            }
-            catch { }
-        }
-
-        private static void SetDriveDisplayLabel(string driveLetter, string label)
-        {
-            try
-            {
-                char letter = char.ToUpperInvariant(driveLetter[0]);
-                using var key = Registry.CurrentUser.CreateSubKey(
-                    $@"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\{letter}");
-                key.SetValue("_LabelFromReg", label, RegistryValueKind.String);
-            }
-            catch { }
-        }
-
-        private static void ClearDriveDisplayLabel(string driveLetter)
-        {
-            try
-            {
-                char letter = char.ToUpperInvariant(driveLetter[0]);
-                Registry.CurrentUser.DeleteSubKeyTree(
-                    $@"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\{letter}",
-                    throwOnMissingSubKey: false);
-            }
-            catch { }
-        }
-
-        public bool SyncAllToEncrypted()
-        {
-            lock (_syncLock)
-            {
-                if (!Directory.Exists(PlainCacheFolder) || !Directory.Exists(EncryptedFolder))
-                    return false;
-
-                string? tempRoot = null;
-                bool backupReady = false;
-                try
-                {
-                    tempRoot = Path.Combine(Path.GetTempPath(), "CiaoDev_LocalCrypt", Guid.NewGuid().ToString("N"));
-                    string tempStaging = Path.Combine(tempRoot, "staging");
-                    string backupRoot = Path.Combine(tempRoot, "backup");
-                    Directory.CreateDirectory(tempStaging);
-                    Directory.CreateDirectory(backupRoot);
-
-                    foreach (var plainDir in Directory.GetDirectories(PlainCacheFolder, "*", SearchOption.AllDirectories))
-                        VaultCrypto.EncryptRelativeDirectory(PlainCacheFolder, plainDir, tempStaging, _masterKey);
-
-                    foreach (var plainFile in Directory.GetFiles(PlainCacheFolder, "*", SearchOption.AllDirectories))
-                    {
-                        if (Path.GetFileName(plainFile).Equals(VaultCrypto.LockTriggerFileName, StringComparison.OrdinalIgnoreCase))
-                            continue;
-
-                        VaultCrypto.EncryptRelativeFile(PlainCacheFolder, plainFile, tempStaging, _masterKey);
-                    }
-
-                    foreach (var oldLc in Directory.GetFiles(EncryptedFolder, "*.lc"))
-                        File.Copy(oldLc, Path.Combine(backupRoot, Path.GetFileName(oldLc)));
-                    foreach (var oldLcd in Directory.GetFiles(EncryptedFolder, "*.lcd"))
-                        File.Copy(oldLcd, Path.Combine(backupRoot, Path.GetFileName(oldLcd)));
-                    backupReady = true;
-
-                    foreach (var oldLc in Directory.GetFiles(EncryptedFolder, "*.lc"))
-                        File.Delete(oldLc);
-                    foreach (var oldLcd in Directory.GetFiles(EncryptedFolder, "*.lcd"))
-                        File.Delete(oldLcd);
-
-                    foreach (var newItem in Directory.GetFiles(tempStaging))
-                        File.Move(newItem, Path.Combine(EncryptedFolder, Path.GetFileName(newItem)));
-
-                    SyncSucceeded = true;
-                    return true;
-                }
-                catch
-                {
-                    try
-                    {
-                        if (backupReady)
-                        {
-                            foreach (var currentLc in Directory.GetFiles(EncryptedFolder, "*.lc"))
-                                File.Delete(currentLc);
-                            foreach (var currentLcd in Directory.GetFiles(EncryptedFolder, "*.lcd"))
-                                File.Delete(currentLcd);
-
-                            if (tempRoot != null)
-                            {
-                                string backupRoot = Path.Combine(tempRoot, "backup");
-                                if (Directory.Exists(backupRoot))
-                                {
-                                    foreach (var backup in Directory.GetFiles(backupRoot))
-                                        File.Copy(backup, Path.Combine(EncryptedFolder, Path.GetFileName(backup)), overwrite: true);
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-
-                    SyncSucceeded = false;
-                    return false;
-                }
-                finally
-                {
-                    if (tempRoot != null)
-                    {
-                        try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); }
-                        catch { }
-                    }
-                }
-            }
-        }
-
-        public void Dispose()
-        {
-            if (!SyncAllToEncrypted())
-            {
-                SyncSucceeded = false;
+            if (_disposed)
                 return;
-            }
-
-            _isDisposing = true;
-            _watcher.EnableRaisingEvents = false;
-            _watcher.Dispose();
-            _debounceTimer.Dispose();
-
-            ClearDriveDisplayLabel(DriveLetter);
-            DefineDosDevice(DDD_REMOVE_DEFINITION, DriveLetter, null);
-            Array.Clear(_masterKey, 0, _masterKey.Length);
-
-            try
-            {
-                if (Directory.Exists(PlainCacheFolder))
-                {
-                    string triggerPath = Path.Combine(PlainCacheFolder, VaultCrypto.LockTriggerFileName);
-                    if (File.Exists(triggerPath))
-                        File.SetAttributes(triggerPath, FileAttributes.Normal);
-
-                    Directory.Delete(PlainCacheFolder, recursive: true);
-                }
-            }
-            catch { }
+            _pendingLock = true;
+            _autoLockTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
+
+        RaiseStateChanged();
+        TryStartLockWorker();
+    }
+
+    public void ForceLock()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed)
+                return;
+            _pendingLock = true;
+            _autoLockTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        RaiseStateChanged();
+        TryStartLockWorker();
+    }
+
+    public void ForceUnmountAndClear()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            _pendingLock = false;
+        }
+
+        _autoLockTimer.Dispose();
+        try
+        {
+            _host.Unmount(DriveLetter);
+            _dokanInstance?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError($"Dokan unmount failed for {DriveLetter}: {ex}");
+        }
+        finally
+        {
+            _dokanInstance = null;
+            _fileSystem.Dispose();
+            _masterKey.Dispose();
+        }
+
+        RaiseStateChanged();
+        try { Locked?.Invoke(this); }
+        catch (Exception ex) { Trace.TraceError($"Locked event handler failed: {ex}"); }
+    }
+
+    public void Dispose() => RequestLock();
+
+    private void CheckAutoLock()
+    {
+        if (AutoLockRemaining <= TimeSpan.Zero)
+            RequestLock();
+        else
+            RaiseStateChanged();
+    }
+
+    private void TryStartLockWorker()
+    {
+        lock (_stateLock)
+        {
+            if (_disposed || !_pendingLock || ActiveOperations != 0 || _lockWorkerRunning != 0)
+                return;
+            _lockWorkerRunning = 1;
+        }
+
+        _ = Task.Run(() => LockWorker(flushPendingWrites: true));
+    }
+
+    private void LockWorker(bool flushPendingWrites)
+    {
+        try
+        {
+            if (ActiveOperations != 0)
+                return;
+
+            if (flushPendingWrites)
+                _fileSystem.FlushAll();
+
+            if (ActiveOperations != 0)
+                return;
+
+            ForceUnmountAndClear();
+        }
+        catch (Exception ex)
+        {
+            LastSyncError = ex;
+            SyncSucceeded = false;
+            lock (_stateLock)
+                _pendingLock = false;
+            Trace.TraceError($"Vault lock failed for {DriveLetter}: {ex}");
+            RaiseStateChanged();
+        }
+        finally
+        {
+            lock (_stateLock)
+                _lockWorkerRunning = 0;
+            if (!_disposed && _pendingLock && ActiveOperations == 0)
+                TryStartLockWorker();
+        }
+    }
+
+    private void CompleteOperation()
+    {
+        var remaining = Interlocked.Decrement(ref _activeOperations);
+        if (remaining < 0)
+            throw new InvalidOperationException("Contatore ActiveOperations incoerente.");
+
+        RaiseStateChanged();
+        if (remaining == 0)
+            TryStartLockWorker();
+    }
+
+    internal void RecordStorageError(Exception exception)
+    {
+        LastSyncError = exception;
+        SyncSucceeded = false;
+        RaiseStateChanged();
+    }
+
+    internal void RecordStorageSuccess()
+    {
+        LastSyncError = null;
+        SyncSucceeded = true;
+        RaiseStateChanged();
+    }
+
+    private void RaiseStateChanged()
+    {
+        try { StateChanged?.Invoke(this); }
+        catch (Exception ex) { Trace.TraceError($"Vault state handler failed: {ex}"); }
+    }
+
+    private sealed class OperationLease : IDisposable
+    {
+        private MountedVault? _owner;
+
+        public OperationLease(MountedVault owner) => _owner = owner;
+
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.CompleteOperation();
     }
 }

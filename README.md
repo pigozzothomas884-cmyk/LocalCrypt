@@ -7,7 +7,7 @@
 <a id="italiano"></a>
 ## Italiano
 
-LocalCrypt è un'applicazione per Windows (system tray, .NET 8) che cifra cartelle locali e le monta come unità virtuale privata. Nessun server, nessun account, nessun aggiornamento forzato.
+LocalCrypt è un'applicazione per Windows (system tray, .NET 8) che cifra i vault e li monta come filesystem virtuale tramite Dokany. Nessun server, nessun account, nessun aggiornamento forzato.
 
 ### Filosofia
 
@@ -20,12 +20,17 @@ LocalCrypt è un'applicazione per Windows (system tray, .NET 8) che cifra cartel
 
 LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con servizi cloud) cifrando sia i contenuti sia i nomi e i percorsi dei file. Da sbloccata, la cartella si usa come un normale disco (`V:`–`Z:`), senza condivisioni di rete.
 
-- **Cifratura in-place**: crea un nuovo vault oppure cifra una cartella esistente. I file diventano blob `.lc` e i metadati stanno nel file `.localcrypt`.
+- **Filesystem virtuale al volo**: le letture/scritture passano dai callback Dokany; non viene creata una cache o una cartella temporanea con file in chiaro.
+- **Formati compatibili**: i vault esistenti v1 e v2 restano leggibili e scrivibili; i file v1 sono decifrati in RAM per l'intera durata dell'handle. I nuovi vault v3 cifrano blocchi autenticati da 64 KiB e legano crittograficamente header e contenuti al percorso virtuale.
+- **Migrazione controllata**: i vault v1/v2 mostrano un avviso e consentono di creare una copia v3 separata, preservando l'originale e senza scrivere file in chiaro su disco.
 - **Crittografia**: AES-256-GCM per contenuti, percorsi relativi e master key; PBKDF2-SHA512 (600.000 iterazioni) con salt casuale per derivare le chiavi da password e chiave di recupero.
-- **Montaggio come unità locale** tramite `DefineDosDevice`, con apertura automatica di Esplora File.
-- **Sincronizzazione automatica**: le modifiche fatte nell'unità montata vengono ri-cifrate nella cartella protetta.
+- **Nomi cifrati**: i percorsi interni sono cifrati e salvati come nomi opachi `.lc`/`.lcd`.
+- **Windows Hello/TPM opzionale** per lo sblocco su questo dispositivo; password e chiave di recupero restano il metodo portabile.
+- **Blocco automatico** dopo 60 secondi e richiesta di blocco differita fino alla fine delle operazioni I/O attive.
 - **Chiave di recupero** per sbloccare il vault o reimpostare la password.
-- **Chiusura sicura**: allo smontaggio o all'uscita l'app sincronizza, rimuove l'unità, azzera la master key in memoria ed elimina la cache temporanea in chiaro.
+- **Gestione della chiave**: buffer nativo bloccato in RAM, protetto con `CryptProtectMemory` e azzerato dopo l'uso o lo smontaggio.
+
+Il driver Dokany è un prerequisito di sistema separato e non viene installato dall'installer per-user. Installa Dokany dal progetto [dokan-dev/dokany](https://github.com/dokan-dev/dokany); LocalCrypt avvisa se il runtime o il driver non sono disponibili.
 
 ### Download e installazione
 
@@ -39,11 +44,12 @@ LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con 
 
 ### Compilare dai sorgenti
 
-Requisiti: Windows e [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (con supporto Windows Forms).
+Requisiti: Windows, [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) e il driver Dokany per montare i volumi.
 
 ```
 dotnet build -c Release
 dotnet run
+dotnet test tests\LocalCrypt.Tests\LocalCrypt.Tests.csproj
 ```
 
 ### Modello di minaccia
@@ -57,8 +63,13 @@ dotnet run
 
 - **Malware o persone con accesso al PC mentre il vault è montato.** Con il vault sbloccato i file sono accessibili in chiaro.
 - **Keylogger** che catturano la password mentre la digiti.
-- **Contenuto della RAM** durante l'uso.
-- **Residui della cache temporanea.** Mentre il vault è montato, i file in uso risiedono in una cache locale in chiaro. In caso di crash o spegnimento improvviso la cache potrebbe non essere eliminata, e sui dischi SSD frammenti di file cancellati possono restare recuperabili.
+- **Contenuto in chiaro mentre il vault è montato.** I dati necessari alle operazioni sono presenti in RAM; i file v1 legacy sono mantenuti interamente in RAM per handle, mentre il formato v2 decifra solo i blocchi richiesti.
+- **Sostituzione/rollback dei file nei vault legacy v1/v2.** Questi formati non legano il contenuto autenticato al percorso; un attaccante che può modificare il vault può sostituire o ripristinare file cifrati validi. I nuovi vault v3 rifiutano la sostituzione tra percorsi. La migrazione dei vault legacy non è automatica.
+- **Replay sullo stesso percorso nei vault v3.** Il binding rileva lo spostamento di un blob su un percorso diverso, ma non rileva il ripristino di una versione cifrata precedente dello stesso file né la cancellazione di entry.
+- **Pagefile, ibernazione e crash dump di Windows.** L'app non può garantire che Windows non copi pagine di memoria o buffer del kernel su disco.
+- **Spegnimento entro un tempo rigido.** L'app arresta timer, smonta e azzera le chiavi senza dialoghi; Dokany e Windows non offrono una garanzia deterministica di completamento entro 500 ms.
+- **Interruzioni durante la cifratura iniziale.** Quando si cifra una cartella esistente, gli originali restano in chiaro sul posto fino al completamento della cifratura e alla loro rimozione; fai un backup prima di iniziare.
+- **Vecchie versioni dell'app sui vault v2/v3.** I vault v1/v2 esistenti restano compatibili con questa versione, ma le versioni precedenti di LocalCrypt non possono leggere i nuovi vault v2/v3.
 - **Attacchi alla password.** Chi possiede la cartella del vault può provare a indovinare la password offline. PBKDF2 rallenta l'attacco ma non lo impedisce: usa una passphrase lunga e unica.
 
 LocalCrypt non è stato sottoposto a un audit di sicurezza indipendente. Per dati critici valuta anche strumenti già verificati dalla comunità.
@@ -74,7 +85,7 @@ LocalCrypt non è stato sottoposto a un audit di sicurezza indipendente. Per dat
 <a id="english"></a>
 ## English
 
-LocalCrypt is a Windows system tray app (.NET 8) that encrypts local folders and mounts them as a private virtual drive. No server, no account, no forced updates.
+LocalCrypt is a Windows system tray app (.NET 8) that encrypts vaults and mounts them as a Dokany virtual filesystem. No server, no account, no forced updates.
 
 ### Philosophy
 
@@ -87,12 +98,17 @@ LocalCrypt is a Windows system tray app (.NET 8) that encrypts local folders and
 
 LocalCrypt protects any local folder (including folders synced with cloud services) by encrypting both file contents and file names/paths. Once unlocked, the folder works like a regular drive (`V:`–`Z:`), with no network shares involved.
 
-- **In-place encryption**: create a new vault or encrypt an existing folder. Files become `.lc` blobs, and metadata lives in the `.localcrypt` file.
-- **Cryptography**: AES-256-GCM for contents, relative paths and the master key; PBKDF2-SHA512 (600,000 iterations) with a random salt to derive keys from the password and the recovery key.
-- **Mounting as a local drive** via `DefineDosDevice`, automatically opening File Explorer.
-- **Automatic sync**: changes made on the mounted drive are re-encrypted into the protected folder.
+- **On-the-fly virtual filesystem**: reads and writes go through Dokan callbacks; the app does not create a plaintext mount cache or plaintext temporary files.
+- **Compatible formats**: existing v1 and v2 vaults remain readable and writable; v1 files are decrypted in memory for the lifetime of their handles. New v3 vaults use authenticated 64 KiB chunks and cryptographically bind the header and contents to the virtual path.
+- **Controlled migration**: v1/v2 vaults show an integrity warning and offer creation of a separate v3 copy, leaving the original untouched and never writing plaintext files to disk.
+- **Cryptography**: AES-256-GCM for contents, relative paths and the master key; PBKDF2-SHA512 (600,000 iterations) with a random salt to derive keys from password and recovery key.
+- **Encrypted names**: internal paths are encrypted and stored as opaque `.lc`/`.lcd` names.
+- **Optional Windows Hello/TPM** for device-local unlock; password and recovery key remain the portable fallback.
+- **Auto-lock** after 60 seconds, deferred until active I/O callbacks finish.
 - **Recovery key** to unlock the vault or reset the password.
-- **Safe shutdown**: when unmounting or exiting, the app syncs, removes the drive, zeroes the master key in memory and deletes the temporary plaintext cache.
+- **Key handling**: native locked RAM buffer protected with `CryptProtectMemory` and zeroed after use or unmount.
+
+The Dokany driver is a separate system prerequisite and is not installed by the per-user installer. Install Dokany from [dokan-dev/dokany](https://github.com/dokan-dev/dokany); LocalCrypt warns if the runtime or driver is unavailable.
 
 ### Download and install
 
@@ -106,11 +122,12 @@ LocalCrypt protects any local folder (including folders synced with cloud servic
 
 ### Build from source
 
-Requirements: Windows and the [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (with Windows Forms support).
+Requirements: Windows, the [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0), and the Dokany driver to mount volumes.
 
 ```
 dotnet build -c Release
 dotnet run
+dotnet test tests\LocalCrypt.Tests\LocalCrypt.Tests.csproj
 ```
 
 ### Threat model
@@ -124,8 +141,13 @@ dotnet run
 
 - **Malware or people with access to your PC while the vault is mounted.** With the vault unlocked, files are accessible in plaintext.
 - **Keyloggers** that capture your password as you type it.
-- **RAM contents** during use.
-- **Leftovers of the temporary cache.** While the vault is mounted, files in use live in a plaintext local cache. After a crash or sudden shutdown the cache may not be deleted, and on SSDs fragments of deleted files may remain recoverable.
+- **Plaintext in RAM while mounted.** Data required for operations is present in memory; legacy v1 files are buffered in memory for each handle, while v2/v3 decrypt only requested chunks.
+- **Legacy v1/v2 file substitution or rollback.** Those formats do not bind authenticated content to its path; an attacker able to modify the vault can substitute or replay valid encrypted files. New v3 vaults reject cross-path substitution. Legacy vaults are not migrated automatically.
+- **Same-path replay in v3 vaults.** Path binding detects moving a blob to a different virtual path, but does not detect replaying an older valid version of the same file or deleting entries.
+- **Windows paging, hibernation, or crash dumps.** The app cannot guarantee Windows will not write process pages or kernel buffers to disk.
+- **A strict shutdown time bound.** The app stops timers, unmounts and clears keys without dialogs, but Dokan and Windows cannot guarantee completion within 500 ms.
+- **Interrupted initial encryption.** When encrypting an existing folder, original files remain in place until encryption finishes and they are removed; make a backup before starting.
+- **Older app versions with v2/v3 vaults.** Existing v1/v2 vaults remain compatible, but older LocalCrypt versions cannot read new v2/v3 vaults.
 - **Password attacks.** Anyone holding the vault folder can try to guess the password offline. PBKDF2 slows an attack down but does not prevent it: use a long, unique passphrase.
 
 LocalCrypt has not undergone an independent security audit. For critical data, consider also community-vetted tools.

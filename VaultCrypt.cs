@@ -8,18 +8,21 @@ namespace LocalCrypt
 {
     public class VaultMetadata
     {
+        public int FormatVersion { get; set; } = 1;
         public string VaultName { get; set; } = "Disco Cifrato";
         public string SaltPasswordB64 { get; set; } = "";
         public string WrappedKeyPasswordB64 { get; set; } = "";
         public string SaltRecoveryB64 { get; set; } = "";
         public string WrappedKeyRecoveryB64 { get; set; } = "";
+        public string? TpmKeyName { get; set; }
+        public string? TpmWrappedMasterKeyB64 { get; set; }
+        public string? KeyCredentialName { get; set; }
     }
 
     public static class VaultCrypto
     {
         private const int Iterations = 600_000;
         public const string MetaFileName = ".localcrypt";
-        public const string LockTriggerFileName = "!Blocca Disco.cmd";
 
         public static bool IsVault(string folderPath) =>
             Directory.Exists(folderPath) && File.Exists(Path.Combine(folderPath, MetaFileName));
@@ -38,56 +41,109 @@ namespace LocalCrypt
             }
         }
 
+        public static bool HasTpmWrapper(string folderPath)
+        {
+            var meta = ReadMetadata(folderPath);
+            return !string.IsNullOrWhiteSpace(meta.TpmKeyName)
+                && !string.IsNullOrWhiteSpace(meta.TpmWrappedMasterKeyB64);
+        }
+
+        public static VaultMetadata ReadMetadata(string folderPath)
+        {
+            var metadata = JsonSerializer.Deserialize<VaultMetadata>(
+                File.ReadAllText(Path.Combine(folderPath, MetaFileName)));
+            return metadata ?? throw new InvalidDataException("Metadati del vault non validi.");
+        }
+
         public static string GenerateRecoveryKey()
         {
             byte[] raw = RandomNumberGenerator.GetBytes(24);
-            string hex = Convert.ToHexString(raw);
-            var sb = new StringBuilder();
-            for (int i = 0; i < hex.Length; i += 6)
+            try
             {
-                if (i > 0) sb.Append('-');
-                sb.Append(hex.Substring(i, 6));
+                string hex = Convert.ToHexString(raw);
+                var sb = new StringBuilder();
+                for (int i = 0; i < hex.Length; i += 6)
+                {
+                    if (i > 0) sb.Append('-');
+                    sb.Append(hex.Substring(i, 6));
+                }
+                return sb.ToString();
             }
-            return sb.ToString();
+            finally
+            {
+                CryptographicOperations.ZeroMemory(raw);
+            }
         }
 
-        private static byte[] DeriveKey(string secret, byte[] salt) =>
+        private static byte[] DeriveKey(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> salt) =>
             Rfc2898DeriveBytes.Pbkdf2(
-                Encoding.UTF8.GetBytes(secret),
+                secret,
                 salt,
                 Iterations,
                 HashAlgorithmName.SHA512,
                 32);
 
-        private static byte[] EncryptBytes(byte[] plain, byte[] key)
+        private static byte[] EncryptWithSecret(
+            ReadOnlySpan<byte> plain,
+            ReadOnlySpan<byte> secret,
+            ReadOnlySpan<byte> salt)
+        {
+            var derivedKey = DeriveKey(secret, salt);
+            try
+            {
+                return EncryptBytes(plain, derivedKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(derivedKey);
+            }
+        }
+
+        public static byte[] EncryptBytes(ReadOnlySpan<byte> plain, ReadOnlySpan<byte> key)
         {
             byte[] nonce = RandomNumberGenerator.GetBytes(12);
             byte[] cipher = new byte[plain.Length];
             byte[] tag = new byte[16];
+            try
+            {
+                using var aes = new AesGcm(key, 16);
+                aes.Encrypt(nonce, plain, cipher, tag);
 
-            using var aes = new AesGcm(key, 16);
-            aes.Encrypt(nonce, plain, cipher, tag);
-
-            byte[] result = new byte[12 + 16 + cipher.Length];
-            Buffer.BlockCopy(nonce, 0, result, 0, 12);
-            Buffer.BlockCopy(tag, 0, result, 12, 16);
-            Buffer.BlockCopy(cipher, 0, result, 28, cipher.Length);
-            return result;
+                byte[] result = new byte[12 + 16 + cipher.Length];
+                Buffer.BlockCopy(nonce, 0, result, 0, 12);
+                Buffer.BlockCopy(tag, 0, result, 12, 16);
+                Buffer.BlockCopy(cipher, 0, result, 28, cipher.Length);
+                return result;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(nonce);
+                CryptographicOperations.ZeroMemory(tag);
+                CryptographicOperations.ZeroMemory(cipher);
+            }
         }
 
-        private static byte[] DecryptBytes(byte[] blob, byte[] key)
+        public static byte[] DecryptBytes(ReadOnlySpan<byte> blob, ReadOnlySpan<byte> key)
         {
             if (blob.Length < 28)
                 throw new CryptographicException("File cifrato corrotto.");
 
-            byte[] nonce = blob[..12];
-            byte[] tag = blob[12..28];
-            byte[] cipher = blob[28..];
-            byte[] plain = new byte[cipher.Length];
+            var nonce = blob[..12];
+            var tag = blob[12..28];
+            var cipher = blob[28..];
+            var plain = new byte[cipher.Length];
 
             using var aes = new AesGcm(key, 16);
-            aes.Decrypt(nonce, cipher, tag, plain);
-            return plain;
+            try
+            {
+                aes.Decrypt(nonce, cipher, tag, plain);
+                return plain;
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(plain);
+                throw;
+            }
         }
 
         private static string ToBase64Url(byte[] data) =>
@@ -104,33 +160,55 @@ namespace LocalCrypt
             return Convert.FromBase64String(b64);
         }
 
-        public static string CreateVault(string encryptedFolder, string diskName, string password)
+        public static string CreateVault(
+            string encryptedFolder,
+            string diskName,
+            ReadOnlySpan<byte> password,
+            bool enableTpm,
+            string? keyCredentialName = null)
         {
             Directory.CreateDirectory(encryptedFolder);
             byte[] masterKey = RandomNumberGenerator.GetBytes(32);
             string recoveryKey = GenerateRecoveryKey();
-
             byte[] saltPwd = RandomNumberGenerator.GetBytes(16);
             byte[] saltRec = RandomNumberGenerator.GetBytes(16);
-
-            var meta = new VaultMetadata
+            byte[] recoveryBytes = Encoding.UTF8.GetBytes(recoveryKey);
+            try
             {
-                VaultName = string.IsNullOrWhiteSpace(diskName) ? Path.GetFileName(encryptedFolder) : diskName.Trim(),
-                SaltPasswordB64 = Convert.ToBase64String(saltPwd),
-                WrappedKeyPasswordB64 = Convert.ToBase64String(EncryptBytes(masterKey, DeriveKey(password, saltPwd))),
-                SaltRecoveryB64 = Convert.ToBase64String(saltRec),
-                WrappedKeyRecoveryB64 = Convert.ToBase64String(EncryptBytes(masterKey, DeriveKey(recoveryKey, saltRec)))
-            };
+                var meta = new VaultMetadata
+                {
+                    FormatVersion = 3,
+                    VaultName = string.IsNullOrWhiteSpace(diskName) ? Path.GetFileName(encryptedFolder) : diskName.Trim(),
+                    SaltPasswordB64 = Convert.ToBase64String(saltPwd),
+                    WrappedKeyPasswordB64 = Convert.ToBase64String(EncryptWithSecret(masterKey, password, saltPwd)),
+                    SaltRecoveryB64 = Convert.ToBase64String(saltRec),
+                    WrappedKeyRecoveryB64 = Convert.ToBase64String(EncryptWithSecret(masterKey, recoveryBytes, saltRec))
+                };
 
-            File.WriteAllText(
-                Path.Combine(encryptedFolder, MetaFileName),
-                JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+                if (enableTpm)
+                {
+                    var wrapped = TpmKeyService.CreateWrapper(masterKey);
+                    meta.TpmKeyName = wrapped.KeyName;
+                    meta.TpmWrappedMasterKeyB64 = wrapped.WrappedKey;
+                    meta.KeyCredentialName = keyCredentialName;
+                }
 
-            Array.Clear(masterKey, 0, masterKey.Length);
-            return recoveryKey;
+                File.WriteAllText(
+                    Path.Combine(encryptedFolder, MetaFileName),
+                    JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+
+                return recoveryKey;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(masterKey);
+                CryptographicOperations.ZeroMemory(saltPwd);
+                CryptographicOperations.ZeroMemory(saltRec);
+                CryptographicOperations.ZeroMemory(recoveryBytes);
+            }
         }
 
-        public static byte[] UnlockMasterKey(string encryptedFolder, string secret, bool isRecoveryKey)
+        public static byte[] UnlockMasterKey(string encryptedFolder, ReadOnlySpan<byte> secret, bool isRecoveryKey)
         {
             string metaPath = Path.Combine(encryptedFolder, MetaFileName);
             var meta = JsonSerializer.Deserialize<VaultMetadata>(File.ReadAllText(metaPath))
@@ -138,11 +216,37 @@ namespace LocalCrypt
 
             byte[] salt = Convert.FromBase64String(isRecoveryKey ? meta.SaltRecoveryB64 : meta.SaltPasswordB64);
             byte[] wrapped = Convert.FromBase64String(isRecoveryKey ? meta.WrappedKeyRecoveryB64 : meta.WrappedKeyPasswordB64);
-
-            return DecryptBytes(wrapped, DeriveKey(secret.Trim(), salt));
+            byte[] derivedKey = DeriveKey(secret, salt);
+            try
+            {
+                return DecryptBytes(wrapped, derivedKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(salt);
+                CryptographicOperations.ZeroMemory(wrapped);
+                CryptographicOperations.ZeroMemory(derivedKey);
+            }
         }
 
-        public static void ResetPasswordWithRecovery(string encryptedFolder, string recoveryKey, string newPassword)
+        public static byte[] UnlockMasterKeyWithTpm(string encryptedFolder)
+        {
+            string metaPath = Path.Combine(encryptedFolder, MetaFileName);
+            var meta = JsonSerializer.Deserialize<VaultMetadata>(File.ReadAllText(metaPath))
+                       ?? throw new InvalidOperationException("Metadati non validi.");
+            if (string.IsNullOrWhiteSpace(meta.TpmKeyName)
+                || string.IsNullOrWhiteSpace(meta.TpmWrappedMasterKeyB64))
+            {
+                throw new InvalidOperationException("Questo vault non ha una chiave TPM configurata.");
+            }
+
+            return TpmKeyService.Unwrap(meta.TpmKeyName, meta.TpmWrappedMasterKeyB64);
+        }
+
+        public static void ResetPasswordWithRecovery(
+            string encryptedFolder,
+            ReadOnlySpan<byte> recoveryKey,
+            ReadOnlySpan<byte> newPassword)
         {
             byte[] masterKey = UnlockMasterKey(encryptedFolder, recoveryKey, isRecoveryKey: true);
             try
@@ -150,38 +254,239 @@ namespace LocalCrypt
                 string metaPath = Path.Combine(encryptedFolder, MetaFileName);
                 var meta = JsonSerializer.Deserialize<VaultMetadata>(File.ReadAllText(metaPath))!;
                 byte[] newSalt = RandomNumberGenerator.GetBytes(16);
-                meta.SaltPasswordB64 = Convert.ToBase64String(newSalt);
-                meta.WrappedKeyPasswordB64 = Convert.ToBase64String(EncryptBytes(masterKey, DeriveKey(newPassword, newSalt)));
-
-                File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+                try
+                {
+                    meta.SaltPasswordB64 = Convert.ToBase64String(newSalt);
+                    meta.WrappedKeyPasswordB64 = Convert.ToBase64String(EncryptWithSecret(masterKey, newPassword, newSalt));
+                    File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(newSalt);
+                }
             }
             finally
             {
-                Array.Clear(masterKey, 0, masterKey.Length);
+                CryptographicOperations.ZeroMemory(masterKey);
             }
         }
 
-        public static void EncryptRelativeDirectory(string plainRoot, string sourcePlainDir, string encryptedRoot, byte[] masterKey)
+        internal static string CreateV3Copy(
+            string sourceFolder,
+            string destinationParent,
+            ReadOnlySpan<byte> masterKey)
+        {
+            var sourceRoot = Path.GetFullPath(sourceFolder);
+            var parentRoot = Path.GetFullPath(destinationParent);
+            if (!Directory.Exists(sourceRoot) || !Directory.Exists(parentRoot))
+                throw new DirectoryNotFoundException("La cartella del vault o la destinazione non esiste.");
+
+            var metadata = ReadMetadata(sourceRoot);
+            if (metadata.FormatVersion is not (1 or 2))
+                throw new InvalidOperationException("La migrazione è disponibile solo per vault legacy v1/v2.");
+
+            var destinationRoot = Path.Combine(
+                parentRoot,
+                Path.GetFileName(sourceRoot) + "-LocalCrypt-v3-" + Guid.NewGuid().ToString("N"));
+            if (IsSameOrDescendantPath(sourceRoot, destinationRoot))
+                throw new InvalidOperationException("La copia di destinazione non può trovarsi dentro il vault originale.");
+
+            var sourceEntries = Directory.EnumerateFiles(sourceRoot, "*.lc", SearchOption.TopDirectoryOnly)
+                .Concat(Directory.EnumerateFiles(sourceRoot, "*.lcd", SearchOption.TopDirectoryOnly))
+                .ToArray();
+            var decodedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Directory.CreateDirectory(destinationRoot);
+
+            try
+            {
+                foreach (var sourcePath in sourceEntries)
+                {
+                    var isDirectory = sourcePath.EndsWith(".lcd", StringComparison.OrdinalIgnoreCase);
+                    var relativePath = DecodeEntryPath(sourcePath, masterKey);
+                    if (!decodedPaths.Add(relativePath))
+                        throw new CryptographicException("Il vault contiene percorsi duplicati.");
+
+                    var destinationPath = Path.Combine(destinationRoot, Path.GetFileName(sourcePath));
+                    if (isDirectory)
+                    {
+                        File.WriteAllBytes(destinationPath, Array.Empty<byte>());
+                    }
+                    else if (metadata.FormatVersion == 1)
+                    {
+                        var encrypted = File.ReadAllBytes(sourcePath);
+                        byte[]? plaintext = null;
+                        try
+                        {
+                            plaintext = DecryptBytes(encrypted, masterKey);
+                            ChunkedAesGcmFile.CreateEmpty(destinationPath, masterKey, relativePath);
+                            if (plaintext.Length > 0)
+                                ChunkedAesGcmFile.WriteAt(destinationPath, masterKey, 0, plaintext, relativePath);
+                        }
+                        finally
+                        {
+                            CryptographicOperations.ZeroMemory(encrypted);
+                            if (plaintext is not null)
+                                CryptographicOperations.ZeroMemory(plaintext);
+                        }
+                    }
+                    else
+                    {
+                        ChunkedAesGcmFile.CopyAsPathBound(
+                            sourcePath,
+                            destinationPath,
+                            masterKey,
+                            relativePath);
+                    }
+
+                    File.SetLastWriteTimeUtc(destinationPath, File.GetLastWriteTimeUtc(sourcePath));
+                }
+
+                metadata.FormatVersion = 3;
+                File.WriteAllText(
+                    Path.Combine(destinationRoot, MetaFileName),
+                    JsonSerializer.Serialize(metadata, new JsonSerializerOptions { WriteIndented = true }));
+                return destinationRoot;
+            }
+            catch (Exception ex)
+            {
+                throw new IOException(
+                    $"Migrazione non completata. Il vault originale è intatto; la copia cifrata incompleta è in '{destinationRoot}'.",
+                    ex);
+            }
+        }
+
+        public static string GetEncryptedEntryPath(
+            string encryptedRoot,
+            string relativePath,
+            ReadOnlySpan<byte> masterKey,
+            bool isDirectory)
+        {
+            var normalizedPath = NormalizeRelativePath(relativePath);
+            byte[] pathBytes = Encoding.UTF8.GetBytes(normalizedPath);
+            byte[] encryptedPath = Array.Empty<byte>();
+            try
+            {
+                encryptedPath = EncryptBytes(pathBytes, masterKey);
+                var extension = isDirectory ? ".lcd" : ".lc";
+                return Path.Combine(encryptedRoot, ToBase64Url(encryptedPath) + extension);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pathBytes);
+                CryptographicOperations.ZeroMemory(encryptedPath);
+            }
+        }
+
+        public static string DecodeEntryPath(string encryptedEntryPath, ReadOnlySpan<byte> masterKey)
+        {
+            byte[] encryptedPath = FromBase64Url(Path.GetFileNameWithoutExtension(encryptedEntryPath));
+            byte[] plainPath = Array.Empty<byte>();
+            try
+            {
+                plainPath = DecryptBytes(encryptedPath, masterKey);
+                var relativePath = Encoding.UTF8.GetString(plainPath);
+                return NormalizeRelativePath(relativePath);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(encryptedPath);
+                CryptographicOperations.ZeroMemory(plainPath);
+            }
+        }
+
+        internal static string NormalizeRelativePath(string relativePath)
+        {
+            var normalized = relativePath.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
+                .TrimStart(Path.DirectorySeparatorChar);
+            if (string.IsNullOrWhiteSpace(normalized)
+                || Path.IsPathRooted(normalized)
+                || normalized.Split(Path.DirectorySeparatorChar).Any(part =>
+                    string.IsNullOrWhiteSpace(part) || part == "." || part == ".."))
+            {
+                throw new CryptographicException("Percorso cifrato non valido.");
+            }
+
+            return normalized;
+        }
+
+        private static bool IsSameOrDescendantPath(string root, string candidate)
+        {
+            var normalizedRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var normalizedCandidate = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return normalizedCandidate.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static void EncryptRelativeDirectory(
+            string plainRoot,
+            string sourcePlainDir,
+            string encryptedRoot,
+            ReadOnlySpan<byte> masterKey)
         {
             string relPath = Path.GetRelativePath(plainRoot, sourcePlainDir);
             if (relPath == ".") return;
-            string encName = ToBase64Url(EncryptBytes(Encoding.UTF8.GetBytes(relPath), masterKey)) + ".lcd";
-            File.WriteAllBytes(Path.Combine(encryptedRoot, encName), Array.Empty<byte>());
+            byte[] pathBytes = Encoding.UTF8.GetBytes(relPath);
+            byte[] encryptedPath = Array.Empty<byte>();
+            try
+            {
+                encryptedPath = EncryptBytes(pathBytes, masterKey);
+                string encName = ToBase64Url(encryptedPath) + ".lcd";
+                File.WriteAllBytes(Path.Combine(encryptedRoot, encName), Array.Empty<byte>());
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pathBytes);
+                CryptographicOperations.ZeroMemory(encryptedPath);
+            }
         }
 
-        public static void EncryptRelativeFile(string plainRoot, string sourcePlainFile, string encryptedRoot, byte[] masterKey)
+        public static void EncryptRelativeFile(
+            string plainRoot,
+            string sourcePlainFile,
+            string encryptedRoot,
+            ReadOnlySpan<byte> masterKey)
         {
             string relPath = Path.GetRelativePath(plainRoot, sourcePlainFile);
-            if (relPath.Equals(LockTriggerFileName, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            string encName = ToBase64Url(EncryptBytes(Encoding.UTF8.GetBytes(relPath), masterKey)) + ".lc";
-            byte[] plainData = File.ReadAllBytes(sourcePlainFile);
-            byte[] encData = EncryptBytes(plainData, masterKey);
-            File.WriteAllBytes(Path.Combine(encryptedRoot, encName), encData);
+            byte[] pathBytes = Encoding.UTF8.GetBytes(relPath);
+            byte[] plainData = Array.Empty<byte>();
+            byte[] encryptedPath = Array.Empty<byte>();
+            byte[] encryptedData = Array.Empty<byte>();
+            try
+            {
+                encryptedPath = EncryptBytes(pathBytes, masterKey);
+                plainData = File.ReadAllBytes(sourcePlainFile);
+                encryptedData = EncryptBytes(plainData, masterKey);
+                string encName = ToBase64Url(encryptedPath) + ".lc";
+                File.WriteAllBytes(Path.Combine(encryptedRoot, encName), encryptedData);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pathBytes);
+                CryptographicOperations.ZeroMemory(plainData);
+                CryptographicOperations.ZeroMemory(encryptedPath);
+                CryptographicOperations.ZeroMemory(encryptedData);
+            }
         }
 
-        public static void EncryptExistingFolderInPlace(string folderRoot, byte[] masterKey)
+        private static void EncryptRelativeFileChunked(
+            string plainRoot,
+            string sourcePlainFile,
+            string encryptedRoot,
+            ReadOnlySpan<byte> masterKey,
+            bool bindToPath)
+        {
+            string relPath = Path.GetRelativePath(plainRoot, sourcePlainFile);
+            var destinationPath = GetEncryptedEntryPath(encryptedRoot, relPath, masterKey, isDirectory: false);
+            ChunkedAesGcmFile.EncryptPlainFile(
+                sourcePlainFile,
+                destinationPath,
+                masterKey,
+                bindToPath ? relPath : null);
+        }
+
+        public static void EncryptExistingFolderInPlace(
+            string folderRoot,
+            ReadOnlySpan<byte> masterKey,
+            int formatVersion = 1)
         {
             string stagingRoot = Path.Combine(
                 Path.GetTempPath(),
@@ -194,9 +499,7 @@ namespace LocalCrypt
                 .Where(f =>
                 {
                     string name = Path.GetFileName(f);
-                    return !name.Equals(MetaFileName, StringComparison.OrdinalIgnoreCase)
-                        && !name.EndsWith(".lc", StringComparison.OrdinalIgnoreCase)
-                        && !name.EndsWith(".lcd", StringComparison.OrdinalIgnoreCase);
+                    return !name.Equals(MetaFileName, StringComparison.OrdinalIgnoreCase);
                 })
                 .ToArray();
 
@@ -206,7 +509,12 @@ namespace LocalCrypt
                     EncryptRelativeDirectory(folderRoot, dir, stagingRoot, masterKey);
 
                 foreach (var file in sourceFiles)
-                    EncryptRelativeFile(folderRoot, file, stagingRoot, masterKey);
+                {
+                    if (formatVersion >= 2)
+                        EncryptRelativeFileChunked(folderRoot, file, stagingRoot, masterKey, formatVersion >= 3);
+                    else
+                        EncryptRelativeFile(folderRoot, file, stagingRoot, masterKey);
+                }
 
                 foreach (var staged in Directory.GetFiles(stagingRoot))
                 {
@@ -225,56 +533,9 @@ namespace LocalCrypt
             }
             finally
             {
-                try { if (Directory.Exists(stagingRoot)) Directory.Delete(stagingRoot, recursive: true); }
-                catch { }
+                if (Directory.Exists(stagingRoot))
+                    Directory.Delete(stagingRoot, recursive: true);
             }
-        }
-
-        public static void DecryptAllToFolder(string encryptedRoot, string plainTargetRoot, byte[] masterKey)
-        {
-            Directory.CreateDirectory(plainTargetRoot);
-            string targetRoot = Path.GetFullPath(plainTargetRoot);
-            if (!targetRoot.EndsWith(Path.DirectorySeparatorChar))
-                targetRoot += Path.DirectorySeparatorChar;
-
-            foreach (var encDir in Directory.GetFiles(encryptedRoot, "*.lcd"))
-            {
-                string b64Url = Path.GetFileNameWithoutExtension(encDir);
-                string relPath = Encoding.UTF8.GetString(DecryptBytes(FromBase64Url(b64Url), masterKey));
-                string destPath = GetSafeDestinationPath(targetRoot, relPath);
-                Directory.CreateDirectory(destPath);
-            }
-
-            foreach (var encFile in Directory.GetFiles(encryptedRoot, "*.lc"))
-            {
-                string b64Url = Path.GetFileNameWithoutExtension(encFile);
-                string relPath = Encoding.UTF8.GetString(DecryptBytes(FromBase64Url(b64Url), masterKey));
-                string destPath = GetSafeDestinationPath(targetRoot, relPath);
-
-                string? destDir = Path.GetDirectoryName(destPath);
-                if (!string.IsNullOrEmpty(destDir))
-                    Directory.CreateDirectory(destDir);
-
-                byte[] plainData = DecryptBytes(File.ReadAllBytes(encFile), masterKey);
-                File.WriteAllBytes(destPath, plainData);
-            }
-        }
-
-        private static string GetSafeDestinationPath(string targetRoot, string relativePath)
-        {
-            if (string.IsNullOrWhiteSpace(relativePath)
-                || Path.IsPathRooted(relativePath)
-                || relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                    .Any(part => part.Equals("..", StringComparison.Ordinal)))
-            {
-                throw new CryptographicException("Percorso cifrato non valido.");
-            }
-
-            string destPath = Path.GetFullPath(Path.Combine(targetRoot, relativePath));
-            if (!destPath.StartsWith(targetRoot, StringComparison.OrdinalIgnoreCase))
-                throw new CryptographicException("Percorso cifrato non valido.");
-
-            return destPath;
         }
     }
 }

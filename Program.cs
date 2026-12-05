@@ -1,817 +1,951 @@
-using System;
-using System.Drawing;
-using System.Drawing.Printing;
-using System.IO;
+using System.Diagnostics;
 using System.IO.Pipes;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
-using System.Threading.Tasks;
+using Microsoft.Win32;
 using System.Windows.Forms;
 
-namespace LocalCrypt
+namespace LocalCrypt;
+
+internal static class Program
 {
-    internal static class Program
+    private const string PipeName = "CiaoDev_LocalCrypt_ControlPipe";
+    private static Mutex? _singleInstanceMutex;
+
+    [STAThread]
+    private static void Main(string[] args)
     {
-        private const string PipeName = "CiaoDev_LocalCrypt_ControlPipe";
-        private static Mutex? _singleInstanceMutex;
+        var isLockCommand = args.Any(argument =>
+            argument.Equals("--lock", StringComparison.OrdinalIgnoreCase));
 
-        [STAThread]
-        static void Main(string[] args)
+        _singleInstanceMutex = new Mutex(true, "Local\\CiaoDev_LocalCrypt_SingleInstance", out var createdNew);
+        if (!createdNew)
         {
-            bool isLockCommand = args.Any(a => a.Equals("--lock", StringComparison.OrdinalIgnoreCase));
-
-            _singleInstanceMutex = new Mutex(true, "Local\\CiaoDev_LocalCrypt_SingleInstance", out bool createdNew);
-
-            if (!createdNew)
-            {
-                SendIpcCommand(isLockCommand ? "LOCK" : "SHOW");
-                return;
-            }
-
-            if (isLockCommand)
-                return;
-
-            ApplicationConfiguration.Initialize();
-            Application.Run(new MainForm(PipeName));
-            GC.KeepAlive(_singleInstanceMutex);
+            SendIpcCommand(isLockCommand ? "LOCK" : "SHOW");
+            return;
         }
 
-        private static void SendIpcCommand(string command)
+        if (isLockCommand)
+            return;
+
+        ApplicationConfiguration.Initialize();
+        DokanHost.TryCreate(out var host, out var runtimeError);
+        if (runtimeError is not null)
+            MessageBox.Show(runtimeError, "LocalCrypt — Dokan non disponibile",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+        Application.Run(new MainForm(PipeName, host, runtimeError));
+        GC.KeepAlive(_singleInstanceMutex);
+    }
+
+    private static void SendIpcCommand(string command)
+    {
+        try
         {
-            try
-            {
-                using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-                client.Connect(1200);
-                using var writer = new StreamWriter(client) { AutoFlush = true };
-                writer.WriteLine(command);
-            }
-            catch { }
+            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+            client.Connect(1200);
+            using var writer = new StreamWriter(client) { AutoFlush = true };
+            writer.WriteLine(command);
+        }
+        catch (IOException ex)
+        {
+            Trace.TraceError($"LocalCrypt IPC command failed: {ex.Message}");
+        }
+    }
+}
+
+public sealed class MainForm : Form
+{
+    private const int WmQueryEndSession = 0x0011;
+    private const int WmEndSession = 0x0016;
+
+    private readonly string _pipeName;
+    private readonly DokanHost? _dokanHost;
+    private readonly string? _dokanError;
+    private readonly VaultCatalog _catalog = new();
+    private readonly Dictionary<string, MountedVault> _mounted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _mountedLock = new();
+    private readonly NotifyIcon _trayIcon;
+    private readonly FlowLayoutPanel _vaultCards;
+    private readonly Label _createFolderPath;
+    private readonly TextBox _vaultName;
+    private readonly TextBox _masterPassword;
+    private readonly ComboBox _driveLetter;
+    private readonly CheckBox _enableHello;
+    private readonly Label _helloStatus;
+    private readonly Label _runtimeStatus;
+    private readonly System.Windows.Forms.Timer _refreshTimer;
+    private string _newVaultFolder = "";
+    private int _shutdownStarted;
+
+    public MainForm(string pipeName, DokanHost? dokanHost, string? dokanError)
+    {
+        _pipeName = pipeName;
+        _dokanHost = dokanHost;
+        _dokanError = dokanError;
+        Text = "LocalCrypt";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Shield;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(840, 680);
+        MinimumSize = new Size(680, 520);
+        StartPosition = FormStartPosition.CenterScreen;
+        Font = SystemFonts.MessageBoxFont;
+        BackColor = Color.FromArgb(248, 249, 251);
+
+        _trayIcon = new NotifyIcon
+        {
+            Icon = Icon,
+            Text = "LocalCrypt",
+            Visible = true,
+            ContextMenuStrip = CreateTrayMenu()
+        };
+        _trayIcon.DoubleClick += (_, _) => RestoreWindow();
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(24),
+            ColumnCount = 1,
+            RowCount = 3
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.Controls.Add(CreateHeader(), 0, 0);
+
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var homeTab = new TabPage("I miei volumi");
+        var createTab = new TabPage("Nuovo volume");
+        _vaultCards = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Padding = new Padding(12),
+            BackColor = Color.White
+        };
+        var homeButtons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Padding = new Padding(12),
+            BackColor = Color.White
+        };
+        var addExisting = CreateButton("Aggiungi vault esistente...");
+        addExisting.Click += (_, _) => AddExistingVault();
+        homeButtons.Controls.Add(addExisting);
+        homeTab.Controls.Add(_vaultCards);
+        homeTab.Controls.Add(homeButtons);
+
+        _createFolderPath = new Label
+        {
+            Text = "Seleziona o crea una cartella per il vault.",
+            AutoSize = true,
+            MaximumSize = new Size(720, 0),
+            ForeColor = Color.DimGray,
+            Margin = new Padding(3, 10, 3, 10)
+        };
+        _vaultName = new TextBox { PlaceholderText = "Nome del volume", Width = 360 };
+        _masterPassword = new TextBox
+        {
+            PlaceholderText = "Master password (min. 6 caratteri)",
+            UseSystemPasswordChar = true,
+            Width = 360
+        };
+        _driveLetter = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 90
+        };
+        _driveLetter.Items.AddRange(new object[] { "V:", "W:", "X:", "Y:", "Z:" });
+        _driveLetter.SelectedIndex = 0;
+        _enableHello = new CheckBox
+        {
+            Text = "Abilita Windows Hello / TPM su questo dispositivo",
+            AutoSize = true,
+            Enabled = false
+        };
+        _helloStatus = new Label { AutoSize = true, ForeColor = Color.DimGray };
+
+        var createLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Padding = new Padding(24),
+            ColumnCount = 1,
+            RowCount = 8,
+            BackColor = Color.White
+        };
+        createLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        createLayout.Controls.Add(new Label
+        {
+            Text = "Crea un vault cifrato senza estrarre file in chiaro su disco.",
+            AutoSize = true,
+            Font = new Font(Font, FontStyle.Bold),
+            Margin = new Padding(3, 3, 3, 12)
+        }, 0, 0);
+        var folderRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
+        var chooseFolder = CreateButton("Scegli cartella...");
+        chooseFolder.Click += (_, _) => ChooseNewVaultFolder();
+        folderRow.Controls.Add(chooseFolder);
+        folderRow.Controls.Add(_createFolderPath);
+        createLayout.Controls.Add(folderRow, 0, 1);
+        createLayout.Controls.Add(new Label { Text = "Nome del volume", AutoSize = true }, 0, 2);
+        createLayout.Controls.Add(_vaultName, 0, 3);
+        createLayout.Controls.Add(new Label { Text = "Master password", AutoSize = true }, 0, 4);
+        createLayout.Controls.Add(_masterPassword, 0, 5);
+        var driveRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
+        driveRow.Controls.Add(new Label { Text = "Lettera unità", AutoSize = true, Margin = new Padding(3, 7, 10, 3) });
+        driveRow.Controls.Add(_driveLetter);
+        createLayout.Controls.Add(driveRow, 0, 6);
+        var optionsRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
+        optionsRow.Controls.Add(_enableHello);
+        optionsRow.Controls.Add(_helloStatus);
+        var create = CreateButton("Crea e cifra");
+        create.Click += async (_, _) => await CreateVaultAsync();
+        optionsRow.Controls.Add(create);
+        createLayout.Controls.Add(optionsRow, 0, 7);
+        createTab.Controls.Add(createLayout);
+        tabs.TabPages.Add(homeTab);
+        tabs.TabPages.Add(createTab);
+        root.Controls.Add(tabs, 0, 1);
+
+        _runtimeStatus = new Label
+        {
+            Text = _dokanError ?? "Filesystem virtuale pronto.",
+            AutoSize = true,
+            ForeColor = _dokanError is null ? Color.DimGray : Color.DarkRed,
+            Padding = new Padding(2, 10, 2, 0)
+        };
+        root.Controls.Add(_runtimeStatus, 0, 2);
+        Controls.Add(root);
+
+        _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        _refreshTimer.Tick += (_, _) => RefreshCards();
+        _refreshTimer.Start();
+
+        Shown += async (_, _) =>
+        {
+            StartIpcListener();
+            await CheckHelloSupportAsync();
+            RefreshCards();
+        };
+        FormClosing += OnFormClosing;
+        FormClosed += (_, _) =>
+        {
+            SystemEvents.SessionEnding -= OnSessionEnding;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            _refreshTimer.Stop();
+            _refreshTimer.Dispose();
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _dokanHost?.Dispose();
+        };
+
+        SystemEvents.SessionEnding += OnSessionEnding;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+    }
+
+    private static Control CreateHeader()
+    {
+        var header = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            WrapContents = false,
+            Padding = new Padding(0, 0, 0, 18)
+        };
+        header.Controls.Add(new PictureBox
+        {
+            Size = new Size(38, 38),
+            SizeMode = PictureBoxSizeMode.Zoom,
+            Image = (Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Shield).ToBitmap()
+        });
+        header.Controls.Add(new Label
+        {
+            Text = "LocalCrypt",
+            AutoSize = true,
+            Font = new Font(SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont, FontStyle.Bold),
+            Margin = new Padding(12, 8, 3, 3)
+        });
+        header.Controls.Add(new Label
+        {
+            Text = "Filesystem cifrato al volo",
+            AutoSize = true,
+            ForeColor = Color.DimGray,
+            Margin = new Padding(8, 10, 3, 3)
+        });
+        return header;
+    }
+
+    private ContextMenuStrip CreateTrayMenu()
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        menu.Items.Add("Apri", null, (_, _) => RestoreWindow());
+        menu.Items.Add("Blocca tutti i volumi", null, (_, _) => LockAll());
+        menu.Items.Add("Esci", null, (_, _) =>
+        {
+            ShutdownNow();
+            Application.Exit();
+        });
+        return menu;
+    }
+
+    private static Button CreateButton(string text)
+    {
+        var button = new Button
+        {
+            Text = text,
+            AutoSize = true,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.White,
+            Padding = new Padding(8, 4, 8, 4)
+        };
+        button.FlatAppearance.BorderColor = Color.FromArgb(220, 224, 230);
+        return button;
+    }
+
+    private async Task CheckHelloSupportAsync()
+    {
+        try
+        {
+            var supported = await WindowsHelloService.IsSupportedAsync();
+            _enableHello.Enabled = supported;
+            _helloStatus.Text = supported ? "Disponibile" : "Non configurato su questo dispositivo";
+        }
+        catch (Exception ex)
+        {
+            _enableHello.Enabled = false;
+            _helloStatus.Text = "Windows Hello non disponibile";
+            Trace.TraceError($"Windows Hello capability check failed: {ex}");
         }
     }
 
-    public sealed class MainForm : Form
+    private void StartIpcListener()
     {
-        private MountedVault? _activeVault;
-        private string _selectedFolder = "";
-        private int _driveIndex = 0;
-        private readonly string[] _drives = { "V:", "W:", "X:", "Y:", "Z:" };
-        private bool _recoveryMode = false;
-
-        private readonly NotifyIcon _trayIcon;
-
-        // Sezione disco attivo
-        private readonly GroupBox _panelActiveDrive;
-        private readonly Label _lblActiveTitle;
-        private readonly Label _lblActiveSub;
-
-        // Sezione cartella selezionata
-        private readonly GroupBox _panelFolderCard;
-        private readonly Label _lblFolderName;
-        private readonly Label _lblFolderFullPath;
-        private readonly Label _badgeFolderState;
-
-        // Sezione form contestuale
-        private readonly GroupBox _panelActionForm;
-        private readonly TextBox _txtDiskName;
-        private readonly TextBox _txtSecret;
-        private readonly TableLayoutPanel _rowMount;
-        private readonly Button _btnDrive;
-        private readonly Button _btnPrimaryAction;
-        private readonly Button _btnSecondaryAction;
-        private readonly LinkLabel _lnkRecoveryToggle;
-        private readonly LinkLabel _lnkReset;
-
-        public MainForm(string pipeName)
+        _ = Task.Run(async () =>
         {
-            Text = "LocalCrypt";
-            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Shield;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(600, 620);
-            MinimumSize = new Size(520, 500);
-            StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.Sizable;
-            WindowState = FormWindowState.Normal;
-            ShowInTaskbar = true;
-            Font = SystemFonts.MessageBoxFont;
-
-            Shown += (_, _) => RestoreWindow();
-
-            StartIpcListener(pipeName);
-
-            _trayIcon = new NotifyIcon
+            while (Volatile.Read(ref _shutdownStarted) == 0)
             {
-                Icon = Icon,
-                Text = "LocalCrypt",
-                Visible = true
-            };
-            _trayIcon.DoubleClick += (_, _) => RestoreWindow();
-
-            var trayMenu = new ContextMenuStrip
-            {
-                ShowImageMargin = false
-            };
-            trayMenu.Items.Add("Apri", null, (_, _) => RestoreWindow());
-            trayMenu.Items.Add("Blocca disco", null, (_, _) => LockAndUnmount());
-            trayMenu.Items.Add("Esci", null, (_, _) =>
-            {
-                LockAndUnmount();
-                if (_activeVault == null)
-                {
-                    _trayIcon.Visible = false;
-                    Application.Exit();
-                }
-            });
-            _trayIcon.ContextMenuStrip = trayMenu;
-
-            FormClosing += (_, e) =>
-            {
-                if (e.CloseReason == CloseReason.UserClosing)
-                {
-                    e.Cancel = true;
-                    Hide();
-                    _trayIcon.ShowBalloonTip(
-                        2000,
-                        "LocalCrypt resta attivo",
-                        _activeVault == null
-                            ? "L'app è ancora disponibile nell'area di notifica."
-                            : $"Il disco {_activeVault.DriveLetter} resta montato. Apri LocalCrypt dall'area di notifica per gestirlo.",
-                        ToolTipIcon.Info);
-                    return;
-                }
-
-                if (_activeVault != null)
-                {
-                    e.Cancel = true;
-                    return;
-                }
-
-                _trayIcon.Visible = false;
-            };
-
-            FormClosed += (_, _) => _trayIcon.Dispose();
-
-            var scrollPanel = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-            var content = new TableLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1,
-                Padding = new Padding(16)
-            };
-            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            scrollPanel.Controls.Add(content);
-            Controls.Add(scrollPanel);
-
-            void AddContentRow(Control control)
-            {
-                int row = content.RowCount++;
-                content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                control.Margin = new Padding(0, 0, 0, 12);
-                control.Dock = DockStyle.Top;
-                content.Controls.Add(control, 0, row);
-            }
-
-            var header = new TableLayoutPanel
-            {
-                ColumnCount = 3,
-                RowCount = 1,
-                AutoSize = true,
-                Dock = DockStyle.Top,
-                Margin = new Padding(0, 0, 0, 16)
-            };
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            header.Controls.Add(new PictureBox
-            {
-                Size = new Size(36, 36),
-                SizeMode = PictureBoxSizeMode.Zoom,
-                Image = Icon.ToBitmap(),
-                Margin = new Padding(0, 0, 10, 0)
-            }, 0, 0);
-            header.Controls.Add(new Label
-            {
-                Text = "LocalCrypt",
-                Font = new Font(Font, FontStyle.Bold),
-                AutoSize = true,
-                Anchor = AnchorStyles.Left
-            }, 1, 0);
-            header.Controls.Add(new Label
-            {
-                Text = "CiaoDev",
-                AutoSize = true,
-                Anchor = AnchorStyles.Right
-            }, 2, 0);
-            AddContentRow(header);
-
-            _panelActiveDrive = new GroupBox
-            {
-                Text = "Disco attivo",
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Visible = false,
-                Padding = new Padding(10)
-            };
-            var activeLayout = new TableLayoutPanel
-            {
-                ColumnCount = 1,
-                RowCount = 3,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Dock = DockStyle.Top
-            };
-            activeLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            for (int i = 0; i < activeLayout.RowCount; i++)
-                activeLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _lblActiveTitle = new Label { AutoSize = true, Font = new Font(Font, FontStyle.Bold) };
-            _lblActiveSub = new Label { AutoSize = true, MaximumSize = new Size(520, 0) };
-            var activeButtons = new FlowLayoutPanel
-            {
-                AutoSize = true,
-                Dock = DockStyle.Top,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false
-            };
-            var btnOpenDrive = new Button { Text = "Apri disco", AutoSize = true };
-            btnOpenDrive.Click += (_, _) =>
-            {
-                if (_activeVault != null)
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_activeVault.DriveLetter + "\\") { UseShellExecute = true });
-            };
-            var btnUnmount = new Button { Text = "Blocca disco", AutoSize = true };
-            btnUnmount.Click += (_, _) => LockAndUnmount();
-            activeButtons.Controls.AddRange(new Control[] { btnOpenDrive, btnUnmount });
-            activeLayout.Controls.Add(_lblActiveTitle, 0, 0);
-            activeLayout.Controls.Add(_lblActiveSub, 0, 1);
-            activeLayout.Controls.Add(activeButtons, 0, 2);
-            _panelActiveDrive.Controls.Add(activeLayout);
-            AddContentRow(_panelActiveDrive);
-
-            _panelFolderCard = new GroupBox
-            {
-                Text = "Cartella",
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = new Padding(10)
-            };
-            var folderLayout = new TableLayoutPanel
-            {
-                ColumnCount = 2,
-                RowCount = 3,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Dock = DockStyle.Top
-            };
-            folderLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            folderLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            for (int i = 0; i < folderLayout.RowCount; i++)
-                folderLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            _lblFolderName = new Label
-            {
-                Text = "Nessuna cartella selezionata",
-                AutoSize = true,
-                Font = new Font(Font, FontStyle.Bold),
-                Margin = new Padding(3, 5, 3, 8)
-            };
-            _badgeFolderState = new Label
-            {
-                Text = "",
-                AutoSize = true,
-                Visible = false,
-                Anchor = AnchorStyles.Right,
-                Margin = new Padding(3, 5, 3, 8)
-            };
-            _lblFolderFullPath = new Label
-            {
-                Text = "Seleziona una cartella locale o su Google Drive",
-                AutoSize = true,
-                MaximumSize = new Size(520, 0),
-                Margin = new Padding(3, 0, 3, 8)
-            };
-            var btnSelectFolder = new Button { Text = "Scegli cartella...", AutoSize = true };
-            btnSelectFolder.Click += (_, _) => PickFolder();
-            folderLayout.Controls.Add(_lblFolderName, 0, 0);
-            folderLayout.Controls.Add(_badgeFolderState, 1, 0);
-            folderLayout.Controls.Add(_lblFolderFullPath, 0, 1);
-            folderLayout.SetColumnSpan(_lblFolderFullPath, 2);
-            folderLayout.Controls.Add(btnSelectFolder, 0, 2);
-            folderLayout.SetColumnSpan(btnSelectFolder, 2);
-            _panelFolderCard.Controls.Add(folderLayout);
-            AddContentRow(_panelFolderCard);
-
-            _panelActionForm = new GroupBox
-            {
-                Text = "Configurazione e accesso",
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Visible = false,
-                Padding = new Padding(10)
-            };
-            var actionLayout = new TableLayoutPanel
-            {
-                ColumnCount = 1,
-                RowCount = 7,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Dock = DockStyle.Top
-            };
-            actionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            for (int i = 0; i < actionLayout.RowCount; i++)
-                actionLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            actionLayout.Controls.Add(new Label { Text = "Nome del disco", AutoSize = true }, 0, 0);
-            _txtDiskName = new TextBox
-            {
-                Dock = DockStyle.Top,
-                Margin = new Padding(3, 3, 3, 10)
-            };
-            actionLayout.Controls.Add(_txtDiskName, 0, 1);
-            actionLayout.Controls.Add(new Label { Text = "Password o chiave di recupero", AutoSize = true }, 0, 2);
-            _txtSecret = new TextBox
-            {
-                UseSystemPasswordChar = true,
-                Dock = DockStyle.Top,
-                Margin = new Padding(3, 3, 3, 10)
-            };
-            actionLayout.Controls.Add(_txtSecret, 0, 3);
-
-            var recoveryActions = new FlowLayoutPanel
-            {
-                AutoSize = true,
-                Dock = DockStyle.Top,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = true,
-                Margin = new Padding(0, 0, 0, 8)
-            };
-            _lnkRecoveryToggle = new LinkLabel { Text = "Usa chiave di recupero", AutoSize = true, Margin = new Padding(3, 5, 16, 5) };
-            _lnkRecoveryToggle.LinkClicked += (_, _) => ToggleRecoveryMode();
-            _lnkReset = new LinkLabel { Text = "Reimposta password", AutoSize = true, Visible = false, Margin = new Padding(3, 5, 3, 5) };
-            _lnkReset.LinkClicked += (_, _) => ResetPasswordFlow();
-            recoveryActions.Controls.AddRange(new Control[] { _lnkRecoveryToggle, _lnkReset });
-            actionLayout.Controls.Add(recoveryActions, 0, 4);
-
-            _rowMount = new TableLayoutPanel
-            {
-                ColumnCount = 2,
-                AutoSize = true,
-                Dock = DockStyle.Top,
-                Visible = false,
-                Margin = new Padding(0, 0, 0, 8)
-            };
-            _rowMount.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _rowMount.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            _btnDrive = new Button { Text = "V:", AutoSize = true, Margin = new Padding(3, 3, 8, 3) };
-            _btnDrive.Click += (_, _) =>
-            {
-                _driveIndex = (_driveIndex + 1) % _drives.Length;
-                _btnDrive.Text = _drives[_driveIndex];
-            };
-            _btnPrimaryAction = new Button { Text = "Sblocca e monta", AutoSize = true, Dock = DockStyle.Fill };
-            _btnPrimaryAction.Click += (_, _) => UnlockAndMount();
-            _rowMount.Controls.Add(_btnDrive, 0, 0);
-            _rowMount.Controls.Add(_btnPrimaryAction, 1, 0);
-
-            _btnSecondaryAction = new Button { Text = "Cifra cartella", AutoSize = true, Dock = DockStyle.Top, Visible = false };
-            _btnSecondaryAction.Click += (_, _) => InitializeOrEncryptFolder();
-            actionLayout.Controls.Add(_rowMount, 0, 5);
-            actionLayout.Controls.Add(_btnSecondaryAction, 0, 6);
-            _panelActionForm.Controls.Add(actionLayout);
-            AddContentRow(_panelActionForm);
-
-            FormClosed += (_, _) =>
-            {
-                _trayIcon.Visible = false;
-                _trayIcon.Dispose();
-            };
-        }
-
-        private void ToggleRecoveryMode()
-        {
-            _recoveryMode = !_recoveryMode;
-            _txtSecret.Clear();
-            _txtSecret.UseSystemPasswordChar = !_recoveryMode;
-            _txtSecret.PlaceholderText = _recoveryMode ? "Chiave di recupero" : "Password";
-            _lnkRecoveryToggle.Text = _recoveryMode ? "Usa password" : "Usa chiave di recupero";
-            _lnkReset.Visible = _recoveryMode;
-        }
-
-        private void RefreshSelectedFolderState()
-        {
-            if (_activeVault != null)
-            {
-                _panelActiveDrive.Visible = true;
-                _lblActiveTitle.Text = $"{_activeVault.DiskName} ({_activeVault.DriveLetter})";
-                _lblActiveSub.Text = _activeVault.EncryptedFolder;
-                _panelFolderCard.Visible = true;
-                _panelActionForm.Visible = false;
-                PerformLayout();
-                return;
-            }
-
-            _panelActiveDrive.Visible = false;
-            _panelFolderCard.Visible = true;
-
-            if (string.IsNullOrEmpty(_selectedFolder))
-            {
-                _panelActionForm.Visible = false;
-                _lblFolderName.Text = "Nessuna cartella selezionata";
-                _lblFolderFullPath.Text = "Seleziona una cartella locale o su Google Drive";
-                _badgeFolderState.Visible = false;
-                PerformLayout();
-                return;
-            }
-
-            bool isVault = VaultCrypto.IsVault(_selectedFolder);
-            _lblFolderName.Text = Path.GetFileName(_selectedFolder);
-            _lblFolderFullPath.Text = _selectedFolder;
-            _badgeFolderState.Visible = true;
-            _panelActionForm.Visible = true;
-
-            if (isVault)
-            {
-                string savedName = VaultCrypto.GetVaultName(_selectedFolder);
-                _txtDiskName.Text = savedName;
-                SetFolderState("Stato: Cifrata");
-                _rowMount.Visible = true;
-                _btnSecondaryAction.Visible = false;
-                _lnkRecoveryToggle.Visible = true;
-                _lnkReset.Visible = _recoveryMode;
-                _txtSecret.PlaceholderText = _recoveryMode ? "Chiave di recupero" : "Password";
-            }
-            else
-            {
-                _txtDiskName.Text = Path.GetFileName(_selectedFolder);
-                _recoveryMode = false;
-                _txtSecret.UseSystemPasswordChar = true;
-                _txtSecret.PlaceholderText = "Password (min. 6 caratteri)";
-                SetFolderState("Stato: Non cifrata");
-                _rowMount.Visible = false;
-                _btnSecondaryAction.Visible = true;
-                _lnkRecoveryToggle.Visible = false;
-                _lnkReset.Visible = false;
-            }
-
-            PerformLayout();
-        }
-
-        private void SetFolderState(string text)
-        {
-            _badgeFolderState.Text = text;
-            _badgeFolderState.AccessibleName = text;
-        }
-
-        private void StartIpcListener(string pipeName)
-        {
-            Task.Run(async () =>
-            {
-                while (true)
-                {
-                    try
-                    {
-                        using var server = new NamedPipeServerStream(pipeName, PipeDirection.In);
-                        await server.WaitForConnectionAsync();
-                        using var reader = new StreamReader(server);
-                        string? cmd = await reader.ReadLineAsync();
-
-                        if (cmd == "LOCK")
-                        {
-                            BeginInvoke(() => LockAndUnmount(notifyLocked: true));
-                        }
-                        else if (cmd == "SHOW")
-                        {
-                            BeginInvoke(RestoreWindow);
-                        }
-                    }
-                    catch
-                    {
-                        await Task.Delay(200);
-                    }
-                }
-            });
-        }
-
-        private void RestoreWindow()
-        {
-            Show();
-            WindowState = FormWindowState.Normal;
-            BringToFront();
-            Activate();
-        }
-
-        private void PickFolder()
-        {
-            using var dlg = new FolderBrowserDialog();
-            if (dlg.ShowDialog() == DialogResult.OK)
-            {
-                _selectedFolder = dlg.SelectedPath;
-                _txtSecret.Clear();
-                RefreshSelectedFolderState();
-            }
-        }
-
-        private void InitializeOrEncryptFolder()
-        {
-            if (string.IsNullOrEmpty(_selectedFolder) || VaultCrypto.IsVault(_selectedFolder))
-                return;
-
-            if (string.IsNullOrWhiteSpace(_txtSecret.Text) || _txtSecret.Text.Length < 6)
-            {
-                MessageBox.Show("Inserisci una password di almeno 6 caratteri.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            bool hasItems = Directory.EnumerateFileSystemEntries(_selectedFolder).Any();
-            if (hasItems)
-            {
-                var confirm = MessageBox.Show(
-                    "I file esistenti nella cartella verranno cifrati sul posto. Continuare?",
-                    "LocalCrypt",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question);
-
-                if (confirm != DialogResult.Yes) return;
-            }
-
-            string diskName = string.IsNullOrWhiteSpace(_txtDiskName.Text)
-                ? Path.GetFileName(_selectedFolder)
-                : _txtDiskName.Text.Trim();
-
-            string password = _txtSecret.Text;
-            try
-            {
-                string recoveryKey = VaultCrypto.CreateVault(_selectedFolder, diskName, password);
-
-                if (hasItems)
-                {
-                    byte[] mk = VaultCrypto.UnlockMasterKey(_selectedFolder, password, isRecoveryKey: false);
-                    try
-                    {
-                        VaultCrypto.EncryptExistingFolderInPlace(_selectedFolder, mk);
-                    }
-                    finally
-                    {
-                        Array.Clear(mk, 0, mk.Length);
-                    }
-                }
-
-                _txtSecret.Clear();
-                RefreshSelectedFolderState();
-                ShowRecoveryKeyDialog(recoveryKey, diskName);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Impossibile cifrare la cartella:\n{ex.Message}", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        private void ShowRecoveryKeyDialog(string recoveryKey, string diskName)
-        {
-            string sheet =
-                "LOCALCRYPT — CHIAVE DI RECUPERO\r\n" +
-                $"Disco: {diskName}\r\n" +
-                $"Data : {DateTime.Now:dd/MM/yyyy HH:mm}\r\n\r\n" +
-                $"{recoveryKey}\r\n";
-
-            using var dlg = new Form
-            {
-                Text = "Chiave di recupero",
-                AutoScaleMode = AutoScaleMode.Dpi,
-                ClientSize = new Size(500, 250),
-                StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false
-            };
-
-            var layout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                Padding = new Padding(16),
-                ColumnCount = 1,
-                RowCount = 4
-            };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(new Label
-            {
-                Text = "Conserva questa chiave in un luogo sicuro.",
-                AutoSize = true,
-                Margin = new Padding(3, 3, 3, 10)
-            }, 0, 0);
-            var txtKey = new TextBox
-            {
-                Text = recoveryKey,
-                ReadOnly = true,
-                Dock = DockStyle.Top,
-                Font = new Font("Consolas", 10f, FontStyle.Regular),
-                Margin = new Padding(3, 3, 3, 12)
-            };
-            layout.Controls.Add(txtKey, 0, 1);
-            var buttons = new FlowLayoutPanel
-            {
-                AutoSize = true,
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false
-            };
-            var btnDone = new Button { Text = "Chiudi", AutoSize = true, DialogResult = DialogResult.OK };
-            var btnPrint = new Button { Text = "Stampa...", AutoSize = true };
-            var btnSave = new Button { Text = "Salva...", AutoSize = true };
-            var btnCopy = new Button { Text = "Copia", AutoSize = true };
-            btnCopy.Click += (_, _) =>
-            {
-                Clipboard.SetText(recoveryKey);
-                btnCopy.Text = "Copiata";
-            };
-            btnSave.Click += (_, _) =>
-            {
-                using var sfd = new SaveFileDialog
-                {
-                    Filter = "File di testo (*.txt)|*.txt",
-                    FileName = $"Recovery_{string.Join("_", diskName.Split(Path.GetInvalidFileNameChars()))}.txt"
-                };
-                if (sfd.ShowDialog() == DialogResult.OK)
-                    File.WriteAllText(sfd.FileName, sheet);
-            };
-            btnPrint.Click += (_, _) =>
-            {
-                using var pd = new PrintDocument();
-                pd.PrintPage += (_, e) =>
-                {
-                    using var font = new Font("Consolas", 11f);
-                    e.Graphics?.DrawString(sheet, font, Brushes.Black, 60, 60);
-                };
-                using var printDlg = new PrintDialog { Document = pd };
-                if (printDlg.ShowDialog() == DialogResult.OK)
-                    pd.Print();
-            };
-            buttons.Controls.AddRange(new Control[] { btnDone, btnPrint, btnSave, btnCopy });
-            layout.Controls.Add(buttons, 0, 3);
-            dlg.Controls.Add(layout);
-            dlg.AcceptButton = btnDone;
-            dlg.ShowDialog(this);
-        }
-
-        private void UnlockAndMount()
-        {
-            if (string.IsNullOrEmpty(_selectedFolder) || !VaultCrypto.IsVault(_selectedFolder))
-                return;
-
-            if (string.IsNullOrWhiteSpace(_txtSecret.Text))
-            {
-                MessageBox.Show("Inserisci la password.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            try
-            {
-                LockAndUnmount();
-                if (_activeVault != null)
-                    return;
-
-                byte[] mk = VaultCrypto.UnlockMasterKey(_selectedFolder, _txtSecret.Text, _recoveryMode);
                 try
                 {
-                    string drive = _drives[_driveIndex];
-                    string diskName = string.IsNullOrWhiteSpace(_txtDiskName.Text)
-                        ? VaultCrypto.GetVaultName(_selectedFolder)
-                        : _txtDiskName.Text.Trim();
+                    using var server = new NamedPipeServerStream(_pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    await server.WaitForConnectionAsync();
+                    using var reader = new StreamReader(server);
+                    var command = await reader.ReadLineAsync();
+                    if (command == "LOCK")
+                        BeginInvoke((Action)LockAll);
+                    else if (command == "SHOW")
+                        BeginInvoke((Action)RestoreWindow);
+                }
+                catch (ObjectDisposedException) when (Volatile.Read(ref _shutdownStarted) != 0)
+                {
+                    return;
+                }
+                catch (IOException ex)
+                {
+                    Trace.TraceError($"LocalCrypt IPC listener failed: {ex.Message}");
+                    await Task.Delay(200);
+                }
+            }
+        });
+    }
 
-                    _activeVault = new MountedVault(drive, diskName, _selectedFolder, mk);
-                    _txtSecret.Clear();
-                    RefreshSelectedFolderState();
+    private void RestoreWindow()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        BringToFront();
+        Activate();
+    }
+
+    private void ChooseNewVaultFolder()
+    {
+        using var dialog = new FolderBrowserDialog { Description = "Seleziona una cartella locale per il vault." };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        _newVaultFolder = dialog.SelectedPath;
+        _createFolderPath.Text = _newVaultFolder;
+        if (VaultCrypto.IsVault(_newVaultFolder))
+            _vaultName.Text = VaultCrypto.GetVaultName(_newVaultFolder);
+        else if (string.IsNullOrWhiteSpace(_vaultName.Text))
+            _vaultName.Text = Path.GetFileName(_newVaultFolder);
+    }
+
+    private async Task CreateVaultAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newVaultFolder) || !Directory.Exists(_newVaultFolder))
+        {
+            MessageBox.Show("Seleziona prima una cartella valida.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var drive = _driveLetter.SelectedItem?.ToString() ?? "V:";
+        if (IsDriveInUse(drive))
+        {
+            MessageBox.Show($"L'unità {drive} è già assegnata a un vault registrato.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (VaultCrypto.IsVault(_newVaultFolder))
+        {
+            _catalog.AddOrUpdate(_newVaultFolder, drive);
+            _masterPassword.Clear();
+            RefreshCards();
+            MessageBox.Show("Vault aggiunto alla Home.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var password = SecureTextInput.ReadUtf8AndClear(_masterPassword, out var characterCount, trim: false);
+        if (characterCount < 6)
+        {
+            CryptographicOperations.ZeroMemory(password);
+            MessageBox.Show("La password deve contenere almeno 6 caratteri.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var hasItems = Directory.EnumerateFileSystemEntries(_newVaultFolder).Any();
+        if (hasItems && MessageBox.Show(
+                "I file presenti verranno cifrati sul posto e rimossi in chiaro dalla cartella. Continuare?",
+                "LocalCrypt",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            CryptographicOperations.ZeroMemory(password);
+            return;
+        }
+
+        var vaultName = string.IsNullOrWhiteSpace(_vaultName.Text)
+            ? Path.GetFileName(_newVaultFolder)
+            : _vaultName.Text.Trim();
+        string? credentialName = null;
+        var helloCredentialCreated = false;
+        var metadataCreated = false;
+        string? recoveryKey = null;
+        try
+        {
+            if (_enableHello.Checked)
+            {
+                credentialName = await WindowsHelloService.CreateCredentialAsync();
+                helloCredentialCreated = true;
+            }
+
+            recoveryKey = VaultCrypto.CreateVault(
+                _newVaultFolder,
+                vaultName,
+                password,
+                _enableHello.Checked,
+                credentialName);
+            metadataCreated = true;
+
+            if (hasItems)
+            {
+                var masterKey = VaultCrypto.UnlockMasterKey(_newVaultFolder, password, isRecoveryKey: false);
+                try
+                {
+                    VaultCrypto.EncryptExistingFolderInPlace(_newVaultFolder, masterKey, formatVersion: 3);
                 }
                 finally
                 {
-                    Array.Clear(mk, 0, mk.Length);
+                    CryptographicOperations.ZeroMemory(masterKey);
                 }
             }
-            catch (CryptographicException)
-            {
-                MessageBox.Show("Credenziali non valide.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-            catch (IOException ex)
-            {
-                MessageBox.Show($"Impossibile montare il disco:\n{ex.Message}", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"Impossibile sbloccare il disco:\n{ex.Message}", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+
+            _catalog.AddOrUpdate(_newVaultFolder, drive);
+            RefreshCards();
+            ShowRecoveryKey(recoveryKey, vaultName);
         }
-
-        private void ResetPasswordFlow()
+        catch (Exception ex)
         {
-            if (string.IsNullOrEmpty(_selectedFolder) || !VaultCrypto.IsVault(_selectedFolder) || string.IsNullOrWhiteSpace(_txtSecret.Text))
+            if (helloCredentialCreated && !metadataCreated && credentialName is not null)
             {
-                MessageBox.Show("Inserisci prima la chiave di recupero.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                try { await WindowsHelloService.DeleteCredentialAsync(credentialName); }
+                catch (Exception deleteError) { Trace.TraceError($"Credential cleanup failed: {deleteError}"); }
             }
-
-            string newPwd = PromptNewPassword();
-            if (string.IsNullOrWhiteSpace(newPwd) || newPwd.Length < 6)
-                return;
-
-            try
-            {
-                VaultCrypto.ResetPasswordWithRecovery(_selectedFolder, _txtSecret.Text, newPwd);
-                ToggleRecoveryMode();
-                MessageBox.Show("Password aggiornata.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            catch
-            {
-                MessageBox.Show("Chiave di recupero non valida.", "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            MessageBox.Show($"Impossibile creare il vault:\n{ex.Message}", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-
-        private static string PromptNewPassword()
+        finally
         {
-            using var dlg = new Form
-            {
-                Text = "Nuova password",
-                AutoScaleMode = AutoScaleMode.Dpi,
-                ClientSize = new Size(380, 160),
-                StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false
-            };
-
-            var layout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                Padding = new Padding(16),
-                ColumnCount = 1,
-                RowCount = 3
-            };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(new Label
-            {
-                Text = "Inserisci una password di almeno 6 caratteri:",
-                AutoSize = true,
-                Margin = new Padding(3, 3, 3, 8)
-            }, 0, 0);
-            var box = new TextBox
-            {
-                UseSystemPasswordChar = true,
-                Dock = DockStyle.Top,
-                Margin = new Padding(3, 3, 3, 10)
-            };
-            layout.Controls.Add(box, 0, 1);
-            var buttons = new FlowLayoutPanel
-            {
-                AutoSize = true,
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false
-            };
-            var ok = new Button { Text = "Salva", AutoSize = true, DialogResult = DialogResult.OK };
-            var cancel = new Button { Text = "Annulla", AutoSize = true, DialogResult = DialogResult.Cancel };
-            buttons.Controls.AddRange(new Control[] { cancel, ok });
-            layout.Controls.Add(buttons, 0, 2);
-            dlg.Controls.Add(layout);
-            dlg.AcceptButton = ok;
-            dlg.CancelButton = cancel;
-
-            return dlg.ShowDialog() == DialogResult.OK ? box.Text : "";
-        }
-
-        public void LockAndUnmount(bool notifyLocked = false)
-        {
-            if (_activeVault == null) return;
-
-            string lockedName = _activeVault.DiskName;
-            string lockedDrive = _activeVault.DriveLetter;
-
-            _activeVault.Dispose();
-            if (!_activeVault.SyncSucceeded)
-            {
-                MessageBox.Show(
-                    "Sincronizzazione fallita. Il disco resta montato per evitare la perdita di dati. Chiudere le applicazioni che usano i file e riprovare.",
-                    "LocalCrypt",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
-                return;
-            }
-            _activeVault = null;
-            RefreshSelectedFolderState();
-
-            if (notifyLocked)
-            {
-                _trayIcon.ShowBalloonTip(
-                    2000,
-                    "Disco bloccato",
-                    $"{lockedName} ({lockedDrive}) cifrato.",
-                    ToolTipIcon.Info);
-            }
+            CryptographicOperations.ZeroMemory(password);
         }
     }
 
+    private void AddExistingVault()
+    {
+        using var dialog = new FolderBrowserDialog { Description = "Seleziona una cartella che contiene un vault LocalCrypt." };
+        if (dialog.ShowDialog(this) != DialogResult.OK || !VaultCrypto.IsVault(dialog.SelectedPath))
+        {
+            if (dialog.SelectedPath.Length > 0)
+                MessageBox.Show("La cartella selezionata non contiene un vault LocalCrypt.", "LocalCrypt",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var drive = FindAvailableDriveLetter();
+        if (drive is null)
+        {
+            MessageBox.Show("Non sono disponibili lettere tra V: e Z:.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _catalog.AddOrUpdate(dialog.SelectedPath, drive);
+        RefreshCards();
+    }
+
+    private void HandlePasswordUnlock(VaultCardControl card, byte[] secret, bool isRecoveryKey)
+    {
+        try
+        {
+            var masterKey = VaultCrypto.UnlockMasterKey(card.Entry.FolderPath, secret, isRecoveryKey);
+            try
+            {
+                MountVault(card.Entry, masterKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(masterKey);
+            }
+        }
+        catch (CryptographicException)
+        {
+            MessageBox.Show("Credenziali non valide o vault danneggiato.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Impossibile sbloccare il volume:\n{ex.Message}", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+            RefreshCards();
+        }
+    }
+
+    private async void HandleHelloUnlock(VaultCardControl card)
+    {
+        try
+        {
+            var metadata = VaultCrypto.ReadMetadata(card.Entry.FolderPath);
+            if (string.IsNullOrWhiteSpace(metadata.KeyCredentialName)
+                || !await WindowsHelloService.ConfirmUserAsync(metadata.KeyCredentialName))
+            {
+                MessageBox.Show("Windows Hello non ha autorizzato lo sblocco.", "LocalCrypt",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var masterKey = VaultCrypto.UnlockMasterKeyWithTpm(card.Entry.FolderPath);
+            try
+            {
+                MountVault(card.Entry, masterKey);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(masterKey);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Sblocco Windows Hello/TPM non riuscito:\n{ex.Message}", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            RefreshCards();
+        }
+    }
+
+    private void HandlePasswordReset(VaultCardControl card, byte[] recoveryKey)
+    {
+        var newPassword = PromptNewPassword();
+        if (newPassword.Length == 0)
+        {
+            CryptographicOperations.ZeroMemory(recoveryKey);
+            return;
+        }
+
+        try
+        {
+            VaultCrypto.ResetPasswordWithRecovery(card.Entry.FolderPath, recoveryKey, newPassword);
+            MessageBox.Show("Password aggiornata.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (CryptographicException)
+        {
+            MessageBox.Show("Chiave di recupero non valida.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Impossibile aggiornare la password:\n{ex.Message}", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(recoveryKey);
+            CryptographicOperations.ZeroMemory(newPassword);
+        }
+    }
+
+    private void HandleLegacyMigration(VaultCardControl card, byte[] secret, bool isRecoveryKey)
+    {
+        byte[]? masterKey = null;
+        try
+        {
+            lock (_mountedLock)
+            {
+                if (_mounted.ContainsKey(card.Entry.FolderPath))
+                {
+                    MessageBox.Show("Blocca il vault prima di creare una copia v3.", "LocalCrypt",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
+
+            var driveLetter = FindAvailableDriveLetter();
+            if (driveLetter is null)
+            {
+                MessageBox.Show("Non sono disponibili lettere tra V: e Z: per registrare la copia.",
+                    "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = "Scegli la cartella in cui creare una copia v3 separata. Il vault originale non verrà modificato.",
+                SelectedPath = Path.GetDirectoryName(card.Entry.FolderPath) ?? card.Entry.FolderPath
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            masterKey = VaultCrypto.UnlockMasterKey(card.Entry.FolderPath, secret, isRecoveryKey);
+            var destination = VaultCrypto.CreateV3Copy(
+                card.Entry.FolderPath,
+                dialog.SelectedPath,
+                masterKey);
+            _catalog.AddOrUpdate(destination, driveLetter);
+            RefreshCards();
+            MessageBox.Show(
+                $"Copia v3 creata; il vault originale è rimasto invariato.\n\n{destination}",
+                "LocalCrypt",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+        catch (CryptographicException)
+        {
+            MessageBox.Show("Credenziali non valide o vault legacy danneggiato.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Impossibile creare la copia v3:\n{ex.Message}", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+            if (masterKey is not null)
+                CryptographicOperations.ZeroMemory(masterKey);
+            RefreshCards();
+        }
+    }
+
+    private void MountVault(VaultCatalogEntry entry, byte[] masterKey)
+    {
+        if (Volatile.Read(ref _shutdownStarted) != 0)
+            throw new InvalidOperationException("LocalCrypt è in chiusura.");
+        if (_dokanHost is null)
+            throw new InvalidOperationException(_dokanError ?? "Il driver Dokan non è disponibile.");
+        var metadata = VaultCrypto.ReadMetadata(entry.FolderPath);
+        if (metadata.FormatVersion < 3
+            && MessageBox.Show(
+                this,
+                "Questo vault legacy non lega crittograficamente il contenuto al percorso. " +
+                "Chi può modificare la cartella cifrata potrebbe sostituire o ripristinare file validi. " +
+                "La migrazione non è automatica. Vuoi continuare?",
+                "Protezione d'integrità ridotta",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning) != DialogResult.Yes)
+            return;
+        if (DriveInfo.GetDrives().Any(drive =>
+                string.Equals(drive.Name.TrimEnd('\\'), entry.DriveLetter, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException($"L'unità {entry.DriveLetter} è già occupata.");
+
+        lock (_mountedLock)
+        {
+            if (Volatile.Read(ref _shutdownStarted) != 0)
+                throw new InvalidOperationException("LocalCrypt è in chiusura.");
+            if (_mounted.ContainsKey(entry.FolderPath))
+                return;
+
+        var vault = new MountedVault(
+            _dokanHost,
+            entry.DriveLetter,
+            VaultCrypto.GetVaultName(entry.FolderPath),
+            entry.FolderPath,
+            masterKey);
+        vault.StateChanged += OnVaultStateChanged;
+        vault.Locked += OnVaultLocked;
+        _mounted.Add(entry.FolderPath, vault);
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(entry.DriveLetter + "\\") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError($"Could not open mounted volume in Explorer: {ex}");
+        }
+    }
+
+    private void LockVault(VaultCatalogEntry entry)
+    {
+        MountedVault? vault;
+        lock (_mountedLock)
+            _mounted.TryGetValue(entry.FolderPath, out vault);
+        if (vault is not null)
+            vault.RequestLock();
+    }
+
+    private void LockAll()
+    {
+        MountedVault[] vaults;
+        lock (_mountedLock)
+            vaults = _mounted.Values.ToArray();
+        foreach (var vault in vaults)
+            vault.RequestLock();
+    }
+
+    private void OnVaultStateChanged(MountedVault vault)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+        try { BeginInvoke((Action)RefreshCards); }
+        catch (InvalidOperationException) { }
+    }
+
+    private void OnVaultLocked(MountedVault vault)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+        try
+        {
+            BeginInvoke((Action)(() =>
+            {
+                lock (_mountedLock)
+                    _mounted.Remove(vault.EncryptedFolder);
+                RefreshCards();
+            }));
+        }
+        catch (InvalidOperationException) { }
+    }
+
+    private void RefreshCards()
+    {
+        if (IsDisposed)
+            return;
+
+        _vaultCards.SuspendLayout();
+        try
+        {
+            foreach (Control control in _vaultCards.Controls)
+                control.Dispose();
+            _vaultCards.Controls.Clear();
+
+            foreach (var entry in _catalog.Entries)
+            {
+                var card = new VaultCardControl(entry) { Width = Math.Max(560, _vaultCards.ClientSize.Width - 44) };
+                card.PasswordUnlockRequested += HandlePasswordUnlock;
+                card.HelloUnlockRequested += HandleHelloUnlock;
+                card.ResetPasswordRequested += HandlePasswordReset;
+                card.LegacyMigrationRequested += HandleLegacyMigration;
+                card.LockRequested += selected => LockVault(selected.Entry);
+                MountedVault? mounted;
+                lock (_mountedLock)
+                    _mounted.TryGetValue(entry.FolderPath, out mounted);
+                card.UpdateState(mounted);
+                _vaultCards.Controls.Add(card);
+            }
+        }
+        finally
+        {
+            _vaultCards.ResumeLayout();
+        }
+    }
+
+    private void ShowRecoveryKey(string recoveryKey, string vaultName)
+    {
+        using var dialog = new Form
+        {
+            Text = "Chiave di recupero",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            ClientSize = new Size(520, 200),
+            MaximizeBox = false,
+            MinimizeBox = false
+        };
+        var label = new Label
+        {
+            Text = $"Conserva la chiave di recupero di “{vaultName}” in un luogo separato.",
+            AutoSize = true,
+            Location = new Point(16, 16)
+        };
+        var keyBox = new TextBox
+        {
+            Text = recoveryKey,
+            ReadOnly = true,
+            Width = 480,
+            Location = new Point(16, 52),
+            Font = new Font("Consolas", 10f)
+        };
+        var copy = CreateButton("Copia");
+        copy.Location = new Point(16, 100);
+        copy.Click += (_, _) => Clipboard.SetText(recoveryKey);
+        var save = CreateButton("Salva...");
+        save.Location = new Point(112, 100);
+        save.Click += (_, _) =>
+        {
+            using var dialog = new SaveFileDialog { Filter = "File di testo (*.txt)|*.txt", FileName = "LocalCrypt-Recovery.txt" };
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+                File.WriteAllText(dialog.FileName, recoveryKey);
+        };
+        var close = CreateButton("Chiudi");
+        close.Location = new Point(416, 100);
+        close.DialogResult = DialogResult.OK;
+        dialog.Controls.AddRange(new Control[] { label, keyBox, copy, save, close });
+        dialog.AcceptButton = close;
+        dialog.ShowDialog(this);
+        keyBox.Clear();
+    }
+
+    private byte[] PromptNewPassword()
+    {
+        using var dialog = new Form
+        {
+            Text = "Nuova password",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            ClientSize = new Size(420, 160),
+            MaximizeBox = false,
+            MinimizeBox = false
+        };
+        var label = new Label { Text = "Inserisci una password di almeno 6 caratteri:", AutoSize = true, Location = new Point(16, 18) };
+        var passwordBox = new TextBox { UseSystemPasswordChar = true, Width = 380, Location = new Point(16, 50) };
+        var save = CreateButton("Salva");
+        save.Location = new Point(300, 96);
+        save.DialogResult = DialogResult.OK;
+        var cancel = CreateButton("Annulla");
+        cancel.Location = new Point(210, 96);
+        cancel.DialogResult = DialogResult.Cancel;
+        dialog.Controls.AddRange(new Control[] { label, passwordBox, save, cancel });
+        dialog.AcceptButton = save;
+        dialog.CancelButton = cancel;
+        var result = dialog.ShowDialog(this);
+        var count = 0;
+        var password = result == DialogResult.OK
+            ? SecureTextInput.ReadUtf8AndClear(passwordBox, out count)
+            : Array.Empty<byte>();
+        if (result == DialogResult.OK && count < 6)
+        {
+            CryptographicOperations.ZeroMemory(password);
+            MessageBox.Show("La password deve contenere almeno 6 caratteri.", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return Array.Empty<byte>();
+        }
+        passwordBox.Clear();
+        return password;
+    }
+
+    private bool IsDriveInUse(string letter) =>
+        _catalog.Entries.Any(entry => string.Equals(entry.DriveLetter, letter, StringComparison.OrdinalIgnoreCase))
+        || DriveInfo.GetDrives().Any(drive =>
+            string.Equals(drive.Name.TrimEnd('\\'), letter, StringComparison.OrdinalIgnoreCase));
+
+    private string? FindAvailableDriveLetter()
+    {
+        foreach (var letter in new[] { "V:", "W:", "X:", "Y:", "Z:" })
+            if (!IsDriveInUse(letter))
+                return letter;
+        return null;
+    }
+
+    private void OnSessionEnding(object? sender, SessionEndingEventArgs e)
+    {
+        if (IsHandleCreated && !IsDisposed)
+        {
+            try { BeginInvoke((Action)ShutdownNow); }
+            catch (InvalidOperationException) { ShutdownNow(); }
+        }
+        else
+            ShutdownNow();
+    }
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionLock)
+        {
+            MountedVault[] vaults;
+            lock (_mountedLock)
+                vaults = _mounted.Values.ToArray();
+            foreach (var vault in vaults)
+                vault.ForceLock();
+        }
+    }
+
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (e.CloseReason == CloseReason.UserClosing
+            && Interlocked.CompareExchange(ref _shutdownStarted, 0, 0) == 0)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+
+        ShutdownNow();
+    }
+
+    private void ShutdownNow()
+    {
+        if (Interlocked.Exchange(ref _shutdownStarted, 1) != 0)
+            return;
+
+        _refreshTimer.Stop();
+        MountedVault[] vaults;
+        lock (_mountedLock)
+            vaults = _mounted.Values.ToArray();
+        foreach (var vault in vaults)
+        {
+            try { vault.ForceUnmountAndClear(); }
+            catch (Exception ex) { Trace.TraceError($"Shutdown unmount failed: {ex}"); }
+        }
+        lock (_mountedLock)
+            _mounted.Clear();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmQueryEndSession)
+        {
+            ShutdownNow();
+            m.Result = new IntPtr(1);
+            return;
+        }
+
+        if (m.Msg == WmEndSession && m.WParam != IntPtr.Zero)
+            ShutdownNow();
+
+        base.WndProc(ref m);
+    }
 }
