@@ -30,7 +30,7 @@ LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con 
 - **Chiave di recupero** per sbloccare il vault o reimpostare la password.
 - **Gestione della chiave**: buffer nativo bloccato in RAM, protetto con `CryptProtectMemory` e azzerato dopo l'uso o lo smontaggio.
 
-L'installer include il setup ufficiale Dokany x64 (v2.3.1.1000), verificato in CI con SHA-256. La casella **Installa il driver Dokany** è facoltativa e non selezionata per default; se la scegli, il setup Dokany mostra la propria procedura e Windows richiede l'approvazione UAC per installare il driver. Se rifiuti o annulli, LocalCrypt viene installato comunque ma non può montare vault. Puoi installare Dokany anche dal progetto [dokan-dev/dokany](https://github.com/dokan-dev/dokany).
+L'installer include il setup ufficiale Dokany x64 (v2.3.1.1000), verificato in CI con SHA-256. La casella **Installa il driver Dokany** è facoltativa e non selezionata per default; se la scegli, il setup Dokany mostra la propria procedura e Windows richiede l'approvazione UAC per installare il driver. Se rifiuti o annulli e Dokany non è già installato, LocalCrypt viene installato ma alla successiva apertura mostra un avviso e si chiude. Puoi installare Dokany in seguito dal progetto [dokan-dev/dokany](https://github.com/dokan-dev/dokany), quindi riaprire LocalCrypt.
 
 ### Download e installazione
 
@@ -108,7 +108,7 @@ LocalCrypt protects any local folder (including folders synced with cloud servic
 - **Recovery key** to unlock the vault or reset the password.
 - **Key handling**: native locked RAM buffer protected with `CryptProtectMemory` and zeroed after use or unmount.
 
-The installer bundles the official Dokany x64 setup (v2.3.1.1000), SHA-256-verified in CI. The **Install Dokany driver** option is optional and unchecked by default; selecting it launches Dokany's own setup, and Windows requests UAC approval to install the driver. If you decline or cancel, LocalCrypt is still installed but cannot mount vaults. Dokany can also be installed separately from [dokan-dev/dokany](https://github.com/dokan-dev/dokany).
+The installer bundles the official Dokany x64 setup (v2.3.1.1000), SHA-256-verified in CI. The **Install Dokany driver** option is optional and unchecked by default; selecting it launches Dokany's own setup, and Windows requests UAC approval to install the driver. If you decline or cancel and Dokany is not already installed, LocalCrypt is installed but displays a warning and exits when opened. You can install Dokany later from [dokan-dev/dokany](https://github.com/dokan-dev/dokany), then relaunch LocalCrypt.
 
 ### Download and install
 

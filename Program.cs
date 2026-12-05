@@ -31,10 +31,14 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         DokanHost.TryCreate(out var host, out var runtimeError);
         if (runtimeError is not null)
+        {
             MessageBox.Show(runtimeError, "LocalCrypt — Dokan non disponibile",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            host?.Dispose();
+            return;
+        }
 
-        Application.Run(new MainForm(PipeName, host, runtimeError));
+        Application.Run(new MainForm(PipeName, host, null));
         GC.KeepAlive(_singleInstanceMutex);
     }
 
