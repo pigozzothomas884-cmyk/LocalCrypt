@@ -166,6 +166,57 @@ public sealed class ChunkedAesGcmFileTests
         }
     }
 
+    [Fact]
+    public void RecoveryPasswordChangeRotatesRecoveryKeyAndInvalidatesPreviousCredentials()
+    {
+        var root = CreateTestDirectory();
+        var oldPassword = System.Text.Encoding.UTF8.GetBytes("old password");
+        var newPassword = System.Text.Encoding.UTF8.GetBytes("new password");
+        var oldRecoveryBytes = Array.Empty<byte>();
+        byte[]? oldMasterKey = null;
+        byte[]? newMasterKey = null;
+        byte[]? newRecoveryBytes = null;
+        try
+        {
+            var oldRecoveryKey = VaultCrypto.CreateVault(root, "test", oldPassword, enableTpm: false);
+            oldRecoveryBytes = System.Text.Encoding.UTF8.GetBytes(oldRecoveryKey);
+            oldMasterKey = VaultCrypto.UnlockMasterKey(root, oldPassword, isRecoveryKey: false);
+            var newRecoveryKey = VaultCrypto.ResetPasswordWithRecovery(root, oldRecoveryBytes, newPassword);
+            newRecoveryBytes = System.Text.Encoding.UTF8.GetBytes(newRecoveryKey);
+
+            Assert.NotEqual(oldRecoveryKey, newRecoveryKey);
+            Assert.ThrowsAny<CryptographicException>(() =>
+                VaultCrypto.UnlockMasterKey(root, oldPassword, isRecoveryKey: false));
+            Assert.ThrowsAny<CryptographicException>(() =>
+                VaultCrypto.UnlockMasterKey(root, oldRecoveryBytes, isRecoveryKey: true));
+
+            newMasterKey = VaultCrypto.UnlockMasterKey(root, newPassword, isRecoveryKey: false);
+            Assert.Equal(oldMasterKey, newMasterKey);
+            var masterKeyWithNewRecovery = VaultCrypto.UnlockMasterKey(root, newRecoveryBytes, isRecoveryKey: true);
+            try
+            {
+                Assert.Equal(oldMasterKey, masterKeyWithNewRecovery);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(masterKeyWithNewRecovery);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(oldPassword);
+            CryptographicOperations.ZeroMemory(newPassword);
+            CryptographicOperations.ZeroMemory(oldRecoveryBytes);
+            if (newRecoveryBytes is not null)
+                CryptographicOperations.ZeroMemory(newRecoveryBytes);
+            if (oldMasterKey is not null)
+                CryptographicOperations.ZeroMemory(oldMasterKey);
+            if (newMasterKey is not null)
+                CryptographicOperations.ZeroMemory(newMasterKey);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

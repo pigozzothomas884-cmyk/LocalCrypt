@@ -243,31 +243,68 @@ namespace LocalCrypt
             return TpmKeyService.Unwrap(meta.TpmKeyName, meta.TpmWrappedMasterKeyB64);
         }
 
-        public static void ResetPasswordWithRecovery(
+        public static string ResetPasswordWithRecovery(
             string encryptedFolder,
             ReadOnlySpan<byte> recoveryKey,
             ReadOnlySpan<byte> newPassword)
         {
             byte[] masterKey = UnlockMasterKey(encryptedFolder, recoveryKey, isRecoveryKey: true);
+            byte[] passwordSalt = Array.Empty<byte>();
+            byte[] recoverySalt = Array.Empty<byte>();
+            byte[] recoveryBytes = Array.Empty<byte>();
+            string newRecoveryKey = "";
             try
             {
+                passwordSalt = RandomNumberGenerator.GetBytes(16);
+                recoverySalt = RandomNumberGenerator.GetBytes(16);
+                newRecoveryKey = GenerateRecoveryKey();
+                recoveryBytes = Encoding.UTF8.GetBytes(newRecoveryKey);
+
                 string metaPath = Path.Combine(encryptedFolder, MetaFileName);
-                var meta = JsonSerializer.Deserialize<VaultMetadata>(File.ReadAllText(metaPath))!;
-                byte[] newSalt = RandomNumberGenerator.GetBytes(16);
+                var meta = ReadMetadata(encryptedFolder);
+                byte[] wrappedPassword = Array.Empty<byte>();
+                byte[] wrappedRecoveryKey = Array.Empty<byte>();
                 try
                 {
-                    meta.SaltPasswordB64 = Convert.ToBase64String(newSalt);
-                    meta.WrappedKeyPasswordB64 = Convert.ToBase64String(EncryptWithSecret(masterKey, newPassword, newSalt));
-                    File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+                    wrappedPassword = EncryptWithSecret(masterKey, newPassword, passwordSalt);
+                    wrappedRecoveryKey = EncryptWithSecret(masterKey, recoveryBytes, recoverySalt);
+                    meta.SaltPasswordB64 = Convert.ToBase64String(passwordSalt);
+                    meta.WrappedKeyPasswordB64 = Convert.ToBase64String(wrappedPassword);
+                    meta.SaltRecoveryB64 = Convert.ToBase64String(recoverySalt);
+                    meta.WrappedKeyRecoveryB64 = Convert.ToBase64String(wrappedRecoveryKey);
+
+                    var temporaryPath = metaPath + ".tmp";
+                    using (var stream = new FileStream(
+                               temporaryPath,
+                               FileMode.Create,
+                               FileAccess.Write,
+                               FileShare.None,
+                               4096,
+                               FileOptions.WriteThrough))
+                    {
+                        JsonSerializer.Serialize(stream, meta, new JsonSerializerOptions { WriteIndented = true });
+                        stream.Flush(flushToDisk: true);
+                    }
+
+                    if (File.Exists(metaPath))
+                        File.Replace(temporaryPath, metaPath, destinationBackupFileName: null);
+                    else
+                        File.Move(temporaryPath, metaPath);
                 }
                 finally
                 {
-                    CryptographicOperations.ZeroMemory(newSalt);
+                    CryptographicOperations.ZeroMemory(wrappedPassword);
+                    CryptographicOperations.ZeroMemory(wrappedRecoveryKey);
                 }
+
+                return newRecoveryKey;
             }
             finally
             {
                 CryptographicOperations.ZeroMemory(masterKey);
+                CryptographicOperations.ZeroMemory(passwordSalt);
+                CryptographicOperations.ZeroMemory(recoverySalt);
+                CryptographicOperations.ZeroMemory(recoveryBytes);
             }
         }
 

@@ -1,4 +1,3 @@
-using System;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -10,133 +9,111 @@ public sealed class VaultCardControl : UserControl
     private readonly Label _path = new();
     private readonly Label _drive = new();
     private readonly Label _status = new();
-    private readonly TextBox _secret = new();
-    private readonly LinkLabel _recoveryToggle = new();
-    private readonly Button _unlockPassword = new();
-    private readonly Button _unlockHello = new();
+    private readonly Button _unlock = new();
     private readonly Button _lock = new();
-    private readonly Button _resetPassword = new();
     private readonly Button _migrateLegacy = new();
-    private bool _recoveryMode;
+    private readonly bool _isLegacy;
 
     public VaultCatalogEntry Entry { get; }
 
-    public event Action<VaultCardControl, byte[], bool>? PasswordUnlockRequested;
-    public event Action<VaultCardControl, byte[]>? ResetPasswordRequested;
-    public event Action<VaultCardControl, byte[], bool>? LegacyMigrationRequested;
-    public event Action<VaultCardControl>? HelloUnlockRequested;
+    public event Action<VaultCardControl>? UnlockRequested;
+    public event Action<VaultCardControl>? LegacyMigrationRequested;
     public event Action<VaultCardControl>? LockRequested;
 
     public VaultCardControl(VaultCatalogEntry entry)
     {
         Entry = entry;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Dock = DockStyle.Top;
+        _isLegacy = VaultCrypto.ReadMetadata(entry.FolderPath).FormatVersion < 3;
+        AutoSize = false;
+        Height = 122;
         Margin = new Padding(0, 0, 0, 12);
-        Padding = new Padding(14);
+        Padding = new Padding(12);
         BackColor = Color.White;
         BorderStyle = BorderStyle.FixedSingle;
 
         var layout = new TableLayoutPanel
         {
-            AutoSize = true,
-            Dock = DockStyle.Top,
+            Dock = DockStyle.Fill,
             ColumnCount = 2,
-            RowCount = 5,
-            Margin = Padding.Empty
+            RowCount = 3,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        for (var i = 0; i < layout.RowCount; i++)
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        _name.Font = new Font(SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont, FontStyle.Bold);
-        _name.AutoSize = true;
         _name.Text = VaultCrypto.GetVaultName(entry.FolderPath);
+        _name.Font = new Font(SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont, FontStyle.Bold);
+        _name.AutoEllipsis = true;
+        _name.Dock = DockStyle.Fill;
         layout.Controls.Add(_name, 0, 0);
 
         _drive.Text = entry.DriveLetter;
         _drive.AutoSize = true;
-        _drive.Anchor = AnchorStyles.Right;
+        _drive.TextAlign = ContentAlignment.MiddleRight;
+        _drive.Margin = new Padding(12, 3, 3, 3);
         layout.Controls.Add(_drive, 1, 0);
 
-        _path.AutoSize = true;
-        _path.MaximumSize = new Size(600, 0);
-        _path.ForeColor = Color.DimGray;
         _path.Text = entry.FolderPath;
+        _path.ForeColor = Color.DimGray;
+        _path.AutoEllipsis = true;
+        _path.Dock = DockStyle.Fill;
         layout.Controls.Add(_path, 0, 1);
         layout.SetColumnSpan(_path, 2);
 
-        _status.AutoSize = true;
-        _status.Margin = new Padding(3, 10, 3, 8);
-        layout.Controls.Add(_status, 0, 2);
-        layout.SetColumnSpan(_status, 2);
-
         var actions = new FlowLayoutPanel
         {
-            AutoSize = true,
-            Dock = DockStyle.Top,
-            WrapContents = true,
-            Margin = Padding.Empty
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
-        _secret.Width = 210;
-        _secret.UseSystemPasswordChar = true;
-        _secret.PlaceholderText = "Password";
-        actions.Controls.Add(_secret);
+        _status.AutoSize = true;
+        _status.Margin = new Padding(3, 8, 12, 0);
+        actions.Controls.Add(_status);
 
-        _recoveryToggle.Text = "Usa chiave di recupero";
-        _recoveryToggle.AutoSize = true;
-        _recoveryToggle.Margin = new Padding(8, 8, 8, 3);
-        _recoveryToggle.LinkClicked += (_, _) => ToggleRecoveryMode();
-        actions.Controls.Add(_recoveryToggle);
+        ConfigureButton(_unlock, "Sblocca");
+        _unlock.Click += (_, _) => UnlockRequested?.Invoke(this);
+        actions.Controls.Add(_unlock);
 
-        _resetPassword.Text = "Reimposta password";
-        ConfigureButton(_resetPassword);
-        _resetPassword.Visible = false;
-        _resetPassword.Click += (_, _) => ResetPassword();
-        actions.Controls.Add(_resetPassword);
-
-        _migrateLegacy.Text = "Crea copia v3";
-        ConfigureButton(_migrateLegacy);
-        _migrateLegacy.Visible = VaultCrypto.ReadMetadata(Entry.FolderPath).FormatVersion < 3;
-        _migrateLegacy.Click += (_, _) => MigrateLegacy();
-        actions.Controls.Add(_migrateLegacy);
-
-        _unlockPassword.Text = "Sblocca con password";
-        ConfigureButton(_unlockPassword);
-        _unlockPassword.Click += (_, _) => UnlockWithPassword();
-        actions.Controls.Add(_unlockPassword);
-
-        _unlockHello.Text = "Windows Hello / TPM";
-        ConfigureButton(_unlockHello);
-        _unlockHello.Visible = VaultCrypto.HasTpmWrapper(Entry.FolderPath);
-        _unlockHello.Click += (_, _) => HelloUnlockRequested?.Invoke(this);
-        actions.Controls.Add(_unlockHello);
-
-        _lock.Text = "Blocca ora";
-        ConfigureButton(_lock);
+        ConfigureButton(_lock, "Blocca ora");
+        _lock.Visible = false;
         _lock.Click += (_, _) => LockRequested?.Invoke(this);
         actions.Controls.Add(_lock);
 
-        layout.Controls.Add(actions, 0, 3);
+        ConfigureButton(_migrateLegacy, "Crea copia v3...");
+        _migrateLegacy.Visible = _isLegacy;
+        _migrateLegacy.Click += (_, _) => LegacyMigrationRequested?.Invoke(this);
+        actions.Controls.Add(_migrateLegacy);
+
+        layout.Controls.Add(actions, 0, 2);
         layout.SetColumnSpan(actions, 2);
         Controls.Add(layout);
+
+        DoubleClick += (_, _) => RequestUnlock();
+        layout.DoubleClick += (_, _) => RequestUnlock();
+        actions.DoubleClick += (_, _) => RequestUnlock();
+        _name.DoubleClick += (_, _) => RequestUnlock();
+        _path.DoubleClick += (_, _) => RequestUnlock();
+        _drive.DoubleClick += (_, _) => RequestUnlock();
+        _status.DoubleClick += (_, _) => RequestUnlock();
     }
 
     public void UpdateState(MountedVault? mountedVault)
     {
         _drive.Text = Entry.DriveLetter;
-        _unlockHello.Visible = VaultCrypto.HasTpmWrapper(Entry.FolderPath);
+        _unlock.Visible = mountedVault is null;
         _lock.Visible = mountedVault is not null;
-        _migrateLegacy.Enabled = mountedVault is null;
+        _migrateLegacy.Visible = mountedVault is null && _isLegacy;
 
         if (mountedVault is null)
         {
             _status.Text = "Bloccato";
-            _secret.Enabled = true;
-            _unlockPassword.Enabled = true;
-            _unlockHello.Enabled = true;
             return;
         }
 
@@ -146,64 +123,21 @@ public sealed class VaultCardControl : UserControl
             _status.Text = $"Chiusura al termine dei file… ({mountedVault.ActiveOperations} operazioni)";
         else
             _status.Text = $"Sbloccato — blocco automatico tra {mountedVault.AutoLockRemaining:mm\\:ss}";
-
-        _secret.Enabled = !mountedVault.IsPendingLock;
-        _unlockPassword.Enabled = !mountedVault.IsPendingLock;
-        _unlockHello.Enabled = !mountedVault.IsPendingLock;
     }
 
-    private void UnlockWithPassword()
+    private static void ConfigureButton(Button button, string text)
     {
-        var secret = SecureTextInput.ReadUtf8AndClear(_secret, out _, trim: false);
-        if (secret.Length == 0)
-        {
-            MessageBox.Show("Inserisci la password o la chiave di recupero.", "LocalCrypt",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        PasswordUnlockRequested?.Invoke(this, secret, _recoveryMode);
-    }
-
-    private void ToggleRecoveryMode()
-    {
-        _recoveryMode = !_recoveryMode;
-        _secret.UseSystemPasswordChar = !_recoveryMode;
-        _secret.PlaceholderText = _recoveryMode ? "Chiave di recupero" : "Password";
-        _recoveryToggle.Text = _recoveryMode ? "Usa password" : "Usa chiave di recupero";
-        _resetPassword.Visible = _recoveryMode;
-    }
-
-    private void ResetPassword()
-    {
-        var recoveryKey = SecureTextInput.ReadUtf8AndClear(_secret, out _, trim: false);
-        if (recoveryKey.Length == 0)
-        {
-            MessageBox.Show("Inserisci prima la chiave di recupero.", "LocalCrypt",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        ResetPasswordRequested?.Invoke(this, recoveryKey);
-    }
-
-    private void MigrateLegacy()
-    {
-        var secret = SecureTextInput.ReadUtf8AndClear(_secret, out _, trim: false);
-        if (secret.Length == 0)
-        {
-            MessageBox.Show("Inserisci la password o la chiave di recupero per creare la copia v3.",
-                "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        LegacyMigrationRequested?.Invoke(this, secret, _recoveryMode);
-    }
-
-    private static void ConfigureButton(Button button)
-    {
+        button.Text = text;
         button.AutoSize = true;
         button.FlatStyle = FlatStyle.Flat;
-        button.FlatAppearance.BorderColor = Color.FromArgb(220, 220, 225);
+        button.BackColor = Color.White;
+        button.FlatAppearance.BorderColor = Color.FromArgb(220, 224, 230);
+        button.Margin = new Padding(3, 2, 3, 2);
+    }
+
+    private void RequestUnlock()
+    {
+        if (_unlock.Visible)
+            UnlockRequested?.Invoke(this);
     }
 }

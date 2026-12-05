@@ -71,6 +71,8 @@ public sealed class MainForm : Form
     private readonly object _mountedLock = new();
     private readonly NotifyIcon _trayIcon;
     private readonly FlowLayoutPanel _vaultCards;
+    private readonly Dictionary<string, VaultCardControl> _vaultCardsByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Label _emptyVaults;
     private readonly Label _createFolderPath;
     private readonly TextBox _vaultName;
     private readonly TextBox _masterPassword;
@@ -130,9 +132,21 @@ public sealed class MainForm : Form
             Padding = new Padding(12),
             BackColor = Color.White
         };
+        var vaultListArea = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
+        _emptyVaults = new Label
+        {
+            Text = "Nessun volume aggiunto.\r\nUsa “Aggiungi vault esistente...” per selezionare un vault.",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter,
+            ForeColor = Color.DimGray,
+            Visible = false
+        };
+        vaultListArea.Controls.Add(_vaultCards);
+        vaultListArea.Controls.Add(_emptyVaults);
+
         var homeButtons = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top,
+            Dock = DockStyle.Fill,
             AutoSize = true,
             Padding = new Padding(12),
             BackColor = Color.White
@@ -140,8 +154,28 @@ public sealed class MainForm : Form
         var addExisting = CreateButton("Aggiungi vault esistente...");
         addExisting.Click += (_, _) => AddExistingVault();
         homeButtons.Controls.Add(addExisting);
-        homeTab.Controls.Add(_vaultCards);
-        homeTab.Controls.Add(homeButtons);
+        homeButtons.Controls.Add(new Label
+        {
+            Text = "Doppio clic su un volume per aprire le opzioni di sblocco.",
+            AutoSize = true,
+            ForeColor = Color.DimGray,
+            Margin = new Padding(12, 9, 3, 3)
+        });
+
+        var homeLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = Padding.Empty
+        };
+        homeLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        homeLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        homeLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        homeLayout.Controls.Add(homeButtons, 0, 0);
+        homeLayout.Controls.Add(vaultListArea, 0, 1);
+        homeTab.Controls.Add(homeLayout);
+        _vaultCards.SizeChanged += (_, _) => ResizeVaultCards();
 
         _createFolderPath = new Label
         {
@@ -498,14 +532,50 @@ public sealed class MainForm : Form
         RefreshCards();
     }
 
-    private void HandlePasswordUnlock(VaultCardControl card, byte[] secret, bool isRecoveryKey)
+    private void OpenVaultUnlock(VaultCatalogEntry entry, bool migrationMode = false)
     {
         try
         {
-            var masterKey = VaultCrypto.UnlockMasterKey(card.Entry.FolderPath, secret, isRecoveryKey);
+            var metadata = VaultCrypto.ReadMetadata(entry.FolderPath);
+            using var dialog = new VaultUnlockForm(
+                entry,
+                VaultCrypto.HasTpmWrapper(entry.FolderPath),
+                canMigrate: metadata.FormatVersion < 3,
+                migrationMode: migrationMode);
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            switch (dialog.Action)
+            {
+                case VaultUnlockAction.Password:
+                    HandlePasswordUnlock(entry, dialog.TakeSecret(), isRecoveryKey: false);
+                    break;
+                case VaultUnlockAction.WindowsHello:
+                    _ = HandleHelloUnlock(entry);
+                    break;
+                case VaultUnlockAction.RotatePassword:
+                    HandlePasswordReset(entry, dialog.TakeSecret(), dialog.TakeReplacementPassword());
+                    break;
+                case VaultUnlockAction.Migrate:
+                    HandleLegacyMigration(entry, dialog.TakeSecret(), dialog.RecoveryKeyMode);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Impossibile aprire il vault:\n{ex.Message}", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void HandlePasswordUnlock(VaultCatalogEntry entry, byte[] secret, bool isRecoveryKey)
+    {
+        try
+        {
+            var masterKey = VaultCrypto.UnlockMasterKey(entry.FolderPath, secret, isRecoveryKey);
             try
             {
-                MountVault(card.Entry, masterKey);
+                MountVault(entry, masterKey);
             }
             finally
             {
@@ -529,11 +599,11 @@ public sealed class MainForm : Form
         }
     }
 
-    private async void HandleHelloUnlock(VaultCardControl card)
+    private async Task HandleHelloUnlock(VaultCatalogEntry entry)
     {
         try
         {
-            var metadata = VaultCrypto.ReadMetadata(card.Entry.FolderPath);
+            var metadata = VaultCrypto.ReadMetadata(entry.FolderPath);
             if (string.IsNullOrWhiteSpace(metadata.KeyCredentialName)
                 || !await WindowsHelloService.ConfirmUserAsync(metadata.KeyCredentialName))
             {
@@ -542,10 +612,10 @@ public sealed class MainForm : Form
                 return;
             }
 
-            var masterKey = VaultCrypto.UnlockMasterKeyWithTpm(card.Entry.FolderPath);
+            var masterKey = VaultCrypto.UnlockMasterKeyWithTpm(entry.FolderPath);
             try
             {
-                MountVault(card.Entry, masterKey);
+                MountVault(entry, masterKey);
             }
             finally
             {
@@ -563,20 +633,15 @@ public sealed class MainForm : Form
         }
     }
 
-    private void HandlePasswordReset(VaultCardControl card, byte[] recoveryKey)
+    private void HandlePasswordReset(VaultCatalogEntry entry, byte[] recoveryKey, byte[] newPassword)
     {
-        var newPassword = PromptNewPassword();
-        if (newPassword.Length == 0)
-        {
-            CryptographicOperations.ZeroMemory(recoveryKey);
-            return;
-        }
-
         try
         {
-            VaultCrypto.ResetPasswordWithRecovery(card.Entry.FolderPath, recoveryKey, newPassword);
-            MessageBox.Show("Password aggiornata.", "LocalCrypt",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            var newRecoveryKey = VaultCrypto.ResetPasswordWithRecovery(entry.FolderPath, recoveryKey, newPassword);
+            ShowRecoveryKey(
+                newRecoveryKey,
+                VaultCrypto.GetVaultName(entry.FolderPath),
+                previousKeyInvalidated: true);
         }
         catch (CryptographicException)
         {
@@ -595,14 +660,14 @@ public sealed class MainForm : Form
         }
     }
 
-    private void HandleLegacyMigration(VaultCardControl card, byte[] secret, bool isRecoveryKey)
+    private void HandleLegacyMigration(VaultCatalogEntry entry, byte[] secret, bool isRecoveryKey)
     {
         byte[]? masterKey = null;
         try
         {
             lock (_mountedLock)
             {
-                if (_mounted.ContainsKey(card.Entry.FolderPath))
+                if (_mounted.ContainsKey(entry.FolderPath))
                 {
                     MessageBox.Show("Blocca il vault prima di creare una copia v3.", "LocalCrypt",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -621,14 +686,14 @@ public sealed class MainForm : Form
             using var dialog = new FolderBrowserDialog
             {
                 Description = "Scegli la cartella in cui creare una copia v3 separata. Il vault originale non verrà modificato.",
-                SelectedPath = Path.GetDirectoryName(card.Entry.FolderPath) ?? card.Entry.FolderPath
+                SelectedPath = Path.GetDirectoryName(entry.FolderPath) ?? entry.FolderPath
             };
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
 
-            masterKey = VaultCrypto.UnlockMasterKey(card.Entry.FolderPath, secret, isRecoveryKey);
+            masterKey = VaultCrypto.UnlockMasterKey(entry.FolderPath, secret, isRecoveryKey);
             var destination = VaultCrypto.CreateV3Copy(
-                card.Entry.FolderPath,
+                entry.FolderPath,
                 dialog.SelectedPath,
                 masterKey);
             _catalog.AddOrUpdate(destination, driveLetter);
@@ -753,35 +818,35 @@ public sealed class MainForm : Form
         if (IsDisposed)
             return;
 
-        _vaultCards.SuspendLayout();
-        try
+        foreach (var entry in _catalog.Entries)
         {
-            foreach (Control control in _vaultCards.Controls)
-                control.Dispose();
-            _vaultCards.Controls.Clear();
-
-            foreach (var entry in _catalog.Entries)
+            if (!_vaultCardsByPath.TryGetValue(entry.FolderPath, out var card))
             {
-                var card = new VaultCardControl(entry) { Width = Math.Max(560, _vaultCards.ClientSize.Width - 44) };
-                card.PasswordUnlockRequested += HandlePasswordUnlock;
-                card.HelloUnlockRequested += HandleHelloUnlock;
-                card.ResetPasswordRequested += HandlePasswordReset;
-                card.LegacyMigrationRequested += HandleLegacyMigration;
+                card = new VaultCardControl(entry)
+                {
+                    Width = Math.Max(560, _vaultCards.ClientSize.Width
+                        - _vaultCards.Padding.Horizontal
+                        - SystemInformation.VerticalScrollBarWidth)
+                };
+                card.UnlockRequested += selected => OpenVaultUnlock(selected.Entry);
+                card.LegacyMigrationRequested += selected => OpenVaultUnlock(selected.Entry, migrationMode: true);
                 card.LockRequested += selected => LockVault(selected.Entry);
-                MountedVault? mounted;
-                lock (_mountedLock)
-                    _mounted.TryGetValue(entry.FolderPath, out mounted);
-                card.UpdateState(mounted);
+                _vaultCardsByPath.Add(entry.FolderPath, card);
                 _vaultCards.Controls.Add(card);
             }
+
+            MountedVault? mounted;
+            lock (_mountedLock)
+                _mounted.TryGetValue(entry.FolderPath, out mounted);
+            card.UpdateState(mounted);
         }
-        finally
-        {
-            _vaultCards.ResumeLayout();
-        }
+
+        _emptyVaults.Visible = _vaultCardsByPath.Count == 0;
+        if (_emptyVaults.Visible)
+            _emptyVaults.BringToFront();
     }
 
-    private void ShowRecoveryKey(string recoveryKey, string vaultName)
+    private void ShowRecoveryKey(string recoveryKey, string vaultName, bool previousKeyInvalidated = false)
     {
         using var dialog = new Form
         {
@@ -794,8 +859,11 @@ public sealed class MainForm : Form
         };
         var label = new Label
         {
-            Text = $"Conserva la chiave di recupero di “{vaultName}” in un luogo separato.",
+            Text = previousKeyInvalidated
+                ? $"Password aggiornata. La vecchia chiave di recupero non è più valida; conserva questa nuova chiave di “{vaultName}” in un luogo separato."
+                : $"Conserva la chiave di recupero di “{vaultName}” in un luogo separato.",
             AutoSize = true,
+            MaximumSize = new Size(480, 0),
             Location = new Point(16, 16)
         };
         var keyBox = new TextBox
@@ -826,42 +894,12 @@ public sealed class MainForm : Form
         keyBox.Clear();
     }
 
-    private byte[] PromptNewPassword()
+    private void ResizeVaultCards()
     {
-        using var dialog = new Form
-        {
-            Text = "Nuova password",
-            StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            ClientSize = new Size(420, 160),
-            MaximizeBox = false,
-            MinimizeBox = false
-        };
-        var label = new Label { Text = "Inserisci una password di almeno 6 caratteri:", AutoSize = true, Location = new Point(16, 18) };
-        var passwordBox = new TextBox { UseSystemPasswordChar = true, Width = 380, Location = new Point(16, 50) };
-        var save = CreateButton("Salva");
-        save.Location = new Point(300, 96);
-        save.DialogResult = DialogResult.OK;
-        var cancel = CreateButton("Annulla");
-        cancel.Location = new Point(210, 96);
-        cancel.DialogResult = DialogResult.Cancel;
-        dialog.Controls.AddRange(new Control[] { label, passwordBox, save, cancel });
-        dialog.AcceptButton = save;
-        dialog.CancelButton = cancel;
-        var result = dialog.ShowDialog(this);
-        var count = 0;
-        var password = result == DialogResult.OK
-            ? SecureTextInput.ReadUtf8AndClear(passwordBox, out count)
-            : Array.Empty<byte>();
-        if (result == DialogResult.OK && count < 6)
-        {
-            CryptographicOperations.ZeroMemory(password);
-            MessageBox.Show("La password deve contenere almeno 6 caratteri.", "LocalCrypt",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return Array.Empty<byte>();
-        }
-        passwordBox.Clear();
-        return password;
+        var width = Math.Max(560, _vaultCards.ClientSize.Width - _vaultCards.Padding.Horizontal
+            - SystemInformation.VerticalScrollBarWidth);
+        foreach (var card in _vaultCardsByPath.Values)
+            card.Width = width;
     }
 
     private bool IsDriveInUse(string letter) =>
