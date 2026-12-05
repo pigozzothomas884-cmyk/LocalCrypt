@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Text.Json;
 using System.Windows.Forms;
 
 namespace LocalCrypt;
@@ -12,18 +13,20 @@ public sealed class VaultCardControl : UserControl
     private readonly Button _unlock = new();
     private readonly Button _lock = new();
     private readonly Button _migrateLegacy = new();
-    private readonly bool _isLegacy;
+    private bool _isLegacy;
+    private string? _availabilityError;
 
     public VaultCatalogEntry Entry { get; }
 
     public event Action<VaultCardControl>? UnlockRequested;
     public event Action<VaultCardControl>? LegacyMigrationRequested;
+    public event Action<VaultCardControl>? RelinkRequested;
     public event Action<VaultCardControl>? LockRequested;
 
     public VaultCardControl(VaultCatalogEntry entry)
     {
         Entry = entry;
-        _isLegacy = VaultCrypto.ReadMetadata(entry.FolderPath).FormatVersion < 3;
+        RefreshAvailability();
         AutoSize = false;
         Height = 122;
         Margin = new Padding(0, 0, 0, 12);
@@ -78,7 +81,7 @@ public sealed class VaultCardControl : UserControl
         actions.Controls.Add(_status);
 
         ConfigureButton(_unlock, "Sblocca");
-        _unlock.Click += (_, _) => UnlockRequested?.Invoke(this);
+        _unlock.Click += (_, _) => RequestUnlock();
         actions.Controls.Add(_unlock);
 
         ConfigureButton(_lock, "Blocca ora");
@@ -106,14 +109,16 @@ public sealed class VaultCardControl : UserControl
 
     public void UpdateState(MountedVault? mountedVault)
     {
+        RefreshAvailability();
         _drive.Text = Entry.DriveLetter;
         _unlock.Visible = mountedVault is null;
+        _unlock.Text = _availabilityError is null ? "Sblocca" : "Individua vault...";
         _lock.Visible = mountedVault is not null;
-        _migrateLegacy.Visible = mountedVault is null && _isLegacy;
+        _migrateLegacy.Visible = mountedVault is null && _availabilityError is null && _isLegacy;
 
         if (mountedVault is null)
         {
-            _status.Text = "Bloccato";
+            _status.Text = _availabilityError ?? "Bloccato";
             return;
         }
 
@@ -138,6 +143,35 @@ public sealed class VaultCardControl : UserControl
     private void RequestUnlock()
     {
         if (_unlock.Visible)
-            UnlockRequested?.Invoke(this);
+        {
+            if (_availabilityError is null)
+                UnlockRequested?.Invoke(this);
+            else
+                RelinkRequested?.Invoke(this);
+        }
+    }
+
+    private void RefreshAvailability()
+    {
+        _isLegacy = false;
+        _availabilityError = null;
+        if (!VaultCrypto.IsVault(Entry.FolderPath))
+        {
+            _availabilityError = "Cartella vault non trovata — individua di nuovo la cartella.";
+            return;
+        }
+
+        try
+        {
+            _isLegacy = VaultCrypto.ReadMetadata(Entry.FolderPath).FormatVersion < 3;
+        }
+        catch (Exception ex) when (ex is IOException
+                                   or UnauthorizedAccessException
+                                   or JsonException
+                                   or System.Security.Cryptography.CryptographicException
+                                   or InvalidDataException)
+        {
+            _availabilityError = $"Metadati vault non leggibili — {ex.Message}";
+        }
     }
 }

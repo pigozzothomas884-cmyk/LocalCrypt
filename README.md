@@ -27,6 +27,7 @@ LocalCrypt protegge qualsiasi cartella locale (incluse quelle sincronizzate con 
 - **Nomi cifrati**: i percorsi interni sono cifrati e salvati come nomi opachi `.lc`/`.lcd`.
 - **Windows Hello/TPM opzionale** per lo sblocco su questo dispositivo; password e chiave di recupero restano il metodo portabile.
 - **Sblocco dalla Home**: fai doppio clic su un volume per aprire le opzioni password o Windows Hello; la scheda di recupero consente di cambiare password e genera una nuova chiave di recupero, invalidando quella precedente.
+- **Vault spostati**: se la cartella registrata non è disponibile, la Home mostra lo stato e permette di ricollegare il vault senza perdere la lettera assegnata.
 - **Blocco automatico** dopo 60 secondi e richiesta di blocco differita fino alla fine delle operazioni I/O attive.
 - **Chiave di recupero** per sbloccare il vault o reimpostare la password.
 - **Gestione della chiave**: buffer nativo bloccato in RAM, protetto con `CryptProtectMemory` e azzerato dopo l'uso o lo smontaggio.
@@ -106,6 +107,7 @@ LocalCrypt protects any local folder (including folders synced with cloud servic
 - **Encrypted names**: internal paths are encrypted and stored as opaque `.lc`/`.lcd` names.
 - **Optional Windows Hello/TPM** for device-local unlock; password and recovery key remain the portable fallback.
 - **Unlock from Home**: double-click a volume to choose password or Windows Hello; the recovery tab changes the password and creates a new recovery key, invalidating the previous one.
+- **Moved vaults**: if a registered folder is unavailable, Home shows its status and lets you relink the vault without losing its assigned drive letter.
 - **Auto-lock** after 60 seconds, deferred until active I/O callbacks finish.
 - **Recovery key** to unlock the vault or reset the password.
 - **Key handling**: native locked RAM buffer protected with `CryptProtectMemory` and zeroed after use or unmount.

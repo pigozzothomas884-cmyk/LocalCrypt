@@ -44,6 +44,22 @@ public sealed class VaultCatalog
         Save();
     }
 
+    public void Relink(VaultCatalogEntry entry, string folderPath)
+    {
+        var fullPath = Path.GetFullPath(folderPath);
+        var duplicate = _entries.FirstOrDefault(candidate =>
+            !ReferenceEquals(candidate, entry)
+            && string.Equals(candidate.FolderPath, fullPath, StringComparison.OrdinalIgnoreCase));
+        if (duplicate is not null)
+            throw new InvalidOperationException("Questo vault è già presente nella Home.");
+
+        if (!_entries.Contains(entry))
+            throw new InvalidOperationException("Il volume non è più registrato nel catalogo.");
+
+        entry.FolderPath = fullPath;
+        Save();
+    }
+
     private void Save()
     {
         var directory = Path.GetDirectoryName(_catalogPath)

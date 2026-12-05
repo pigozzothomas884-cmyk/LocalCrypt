@@ -532,6 +532,41 @@ public sealed class MainForm : Form
         RefreshCards();
     }
 
+    private void RelinkVault(VaultCatalogEntry entry)
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Seleziona la cartella che contiene questo vault LocalCrypt."
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        if (!VaultCrypto.IsVault(dialog.SelectedPath))
+        {
+            MessageBox.Show("La cartella selezionata non contiene un vault LocalCrypt.",
+                "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var oldPath = entry.FolderPath;
+        try
+        {
+            _catalog.Relink(entry, dialog.SelectedPath);
+            if (_vaultCardsByPath.Remove(oldPath, out var oldCard))
+            {
+                _vaultCards.Controls.Remove(oldCard);
+                oldCard.Dispose();
+            }
+
+            RefreshCards();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Impossibile ricollegare il vault:\n{ex.Message}",
+                "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     private void OpenVaultUnlock(VaultCatalogEntry entry, bool migrationMode = false)
     {
         try
@@ -830,6 +865,7 @@ public sealed class MainForm : Form
                 };
                 card.UnlockRequested += selected => OpenVaultUnlock(selected.Entry);
                 card.LegacyMigrationRequested += selected => OpenVaultUnlock(selected.Entry, migrationMode: true);
+                card.RelinkRequested += selected => RelinkVault(selected.Entry);
                 card.LockRequested += selected => LockVault(selected.Entry);
                 _vaultCardsByPath.Add(entry.FolderPath, card);
                 _vaultCards.Controls.Add(card);
