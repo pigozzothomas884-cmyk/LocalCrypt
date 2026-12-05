@@ -204,8 +204,12 @@ public sealed class MainForm : Form
             DropDownStyle = ComboBoxStyle.DropDownList,
             Width = 90
         };
-        _driveLetter.Items.AddRange(new object[] { "V:", "W:", "X:", "Y:", "Z:" });
-        _driveLetter.SelectedIndex = 0;
+        _driveLetter.Items.AddRange(Enumerable.Range('A', 26)
+            .Select(letter => $"{(char)letter}:")
+            .Cast<object>()
+            .ToArray());
+        var availableDrive = FindAvailableDriveLetter();
+        _driveLetter.SelectedItem = availableDrive ?? _driveLetter.Items[0];
         _enableHello = new CheckBox
         {
             Text = "Abilita Windows Hello / TPM su questo dispositivo",
@@ -630,7 +634,7 @@ public sealed class MainForm : Form
         var drive = FindAvailableDriveLetter();
         if (drive is null)
         {
-            MessageBox.Show("Non sono disponibili lettere tra V: e Z:.", "LocalCrypt",
+            MessageBox.Show("Non sono disponibili lettere tra A: e Z:.", "LocalCrypt",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -820,7 +824,7 @@ public sealed class MainForm : Form
             var driveLetter = FindAvailableDriveLetter();
             if (driveLetter is null)
             {
-                MessageBox.Show("Non sono disponibili lettere tra V: e Z: per registrare la copia.",
+                MessageBox.Show("Non sono disponibili lettere tra A: e Z: per registrare la copia.",
                     "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -922,6 +926,40 @@ public sealed class MainForm : Form
             vault.RequestLock();
     }
 
+    private void RemoveVaultFromHome(VaultCatalogEntry entry)
+    {
+        MountedVault? mounted;
+        lock (_mountedLock)
+            _mounted.TryGetValue(entry.FolderPath, out mounted);
+        if (mounted is not null)
+            return;
+
+        var vaultName = VaultCrypto.GetVaultName(entry.FolderPath);
+        if (MessageBox.Show(
+                this,
+                $"Rimuovere “{vaultName}” dalla Home? I file cifrati non verranno eliminati e la lettera {entry.DriveLetter} sarà liberata.",
+                "Rimuovi volume",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        try
+        {
+            _catalog.Remove(entry);
+            if (_vaultCardsByPath.Remove(entry.FolderPath, out var card))
+            {
+                _vaultCards.Controls.Remove(card);
+                card.Dispose();
+            }
+            RefreshCards();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Impossibile rimuovere il volume dalla Home:\n{ex.Message}",
+                "LocalCrypt", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     private void LockAll()
     {
         MountedVault[] vaults;
@@ -974,6 +1012,7 @@ public sealed class MainForm : Form
                 card.LegacyMigrationRequested += selected => OpenVaultUnlock(selected.Entry, migrationMode: true);
                 card.RelinkRequested += selected => RelinkVault(selected.Entry);
                 card.LockRequested += selected => LockVault(selected.Entry);
+                card.RemoveRequested += selected => RemoveVaultFromHome(selected.Entry);
                 _vaultCardsByPath.Add(entry.FolderPath, card);
                 _vaultCards.Controls.Add(card);
             }
@@ -1052,7 +1091,7 @@ public sealed class MainForm : Form
 
     private string? FindAvailableDriveLetter()
     {
-        foreach (var letter in new[] { "V:", "W:", "X:", "Y:", "Z:" })
+        foreach (var letter in Enumerable.Range('A', 26).Select(value => $"{(char)value}:"))
             if (!IsDriveInUse(letter))
                 return letter;
         return null;

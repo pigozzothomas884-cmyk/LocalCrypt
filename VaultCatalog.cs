@@ -60,6 +60,24 @@ public sealed class VaultCatalog
         Save();
     }
 
+    public void Remove(VaultCatalogEntry entry)
+    {
+        var index = _entries.IndexOf(entry);
+        if (index < 0)
+            throw new InvalidOperationException("Il volume non è più registrato nel catalogo.");
+
+        _entries.RemoveAt(index);
+        try
+        {
+            Save();
+        }
+        catch
+        {
+            _entries.Insert(index, entry);
+            throw;
+        }
+    }
+
     private void Save()
     {
         var directory = Path.GetDirectoryName(_catalogPath)

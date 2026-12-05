@@ -13,6 +13,7 @@ public sealed class VaultCardControl : UserControl
     private readonly Button _unlock = new();
     private readonly Button _lock = new();
     private readonly Button _migrateLegacy = new();
+    private readonly Button _remove = new();
     private bool _isLegacy;
     private string? _availabilityError;
 
@@ -22,6 +23,7 @@ public sealed class VaultCardControl : UserControl
     public event Action<VaultCardControl>? LegacyMigrationRequested;
     public event Action<VaultCardControl>? RelinkRequested;
     public event Action<VaultCardControl>? LockRequested;
+    public event Action<VaultCardControl>? RemoveRequested;
 
     public VaultCardControl(VaultCatalogEntry entry)
     {
@@ -94,6 +96,10 @@ public sealed class VaultCardControl : UserControl
         _migrateLegacy.Click += (_, _) => LegacyMigrationRequested?.Invoke(this);
         actions.Controls.Add(_migrateLegacy);
 
+        ConfigureButton(_remove, "Rimuovi");
+        _remove.Click += (_, _) => RemoveRequested?.Invoke(this);
+        actions.Controls.Add(_remove);
+
         layout.Controls.Add(actions, 0, 2);
         layout.SetColumnSpan(actions, 2);
         Controls.Add(layout);
@@ -115,6 +121,7 @@ public sealed class VaultCardControl : UserControl
         _unlock.Text = _availabilityError is null ? "Sblocca" : "Individua vault...";
         _lock.Visible = mountedVault is not null;
         _migrateLegacy.Visible = mountedVault is null && _availabilityError is null && _isLegacy;
+        _remove.Visible = mountedVault is null;
 
         if (mountedVault is null)
         {

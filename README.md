@@ -26,7 +26,7 @@
 
 ### Cosa fa, in pratica
 
-Proteggi una cartella locale (anche una sincronizzata con un servizio cloud) e LocalCrypt cifra sia i contenuti sia i nomi e i percorsi dei file. Quando la sblocchi, la ritrovi come un normale disco (`V:`–`Z:`), senza condivisioni di rete di mezzo.
+Proteggi una cartella locale (anche una sincronizzata con un servizio cloud) e LocalCrypt cifra sia i contenuti sia i nomi e i percorsi dei file. Quando la sblocchi, la ritrovi come un normale disco (lettere da `A:` a `Z:`, se disponibili), senza condivisioni di rete di mezzo.
 
 <p align="center"><img src="docs/screenshots/nuovo-volume.png" alt="Scheda Nuovo volume" width="520"></p>
 
@@ -36,6 +36,7 @@ Proteggi una cartella locale (anche una sincronizzata con un servizio cloud) e L
 - **Windows Hello / TPM, se vuoi.** Per sbloccare comodamente su questo PC. Password e chiave di recupero restano il modo portabile.
 - **Sblocco dalla Home.** Doppio clic su un volume e scegli password o Windows Hello. Dalla scheda di recupero puoi cambiare password: ti viene data una nuova chiave di recupero e la vecchia smette di funzionare.
 - **Vault spostato?** Se la cartella non si trova più, la Home te lo dice e ti lascia ricollegarla senza perdere la lettera di unità assegnata.
+- **Rimozione dalla Home.** Rimuove un vault bloccato dall'elenco e libera la lettera assegnata, senza cancellare i file cifrati.
 - **Primo vault senza preparativi.** Per default LocalCrypt crea `Documenti\LocalCrypt\<Nome volume>`. Puoi scegliere un'altra cartella padre oppure cifrare sul posto una cartella che hai già.
 - **Chiave di recupero.** Te la mostra alla creazione, con i pulsanti Copia e Salva. Sono 48 caratteri esadecimali a gruppi di 6 (24 byte casuali). Serve per sbloccare il vault o reimpostare la password: conservala altrove.
 - **Password.** Minimo 6 caratteri, ma se ti sta a cuore quello che c'è dentro scegli una passphrase lunga e solo tua.
@@ -55,7 +56,7 @@ I vault v1 e v2 continuano a funzionare in lettura e scrittura. I nuovi vault (v
 - **Sta nella tray.** Se chiudi la finestra con la X, LocalCrypt si nasconde nell'area di notifica e i volumi restano montati. Dal menu dell'icona puoi scegliere *Apri*, *Blocca tutti i volumi* o *Esci* (smonta tutto e chiude l'app).
 - **Una sola finestra.** Se riavvii LocalCrypt mentre è già in esecuzione, ti riporta davanti quella aperta.
 - **Da riga di comando.** `LocalCrypt.exe --lock` blocca tutti i volumi dell'istanza in esecuzione (se l'app non è aperta, non fa nulla).
-- **Si blocca da solo.** Un volume si smonta 60 secondi dopo lo sblocco; se in quel momento c'è del lavoro in corso, aspetta che finisca. Si blocca subito anche quando blocchi Windows (Win+L) o spegni/esci dalla sessione.
+- **Si blocca da solo.** Un volume si smonta dopo 60 secondi di inattività. Le operazioni I/O rinnovano il timer, senza interrompere un upload in corso. Si blocca subito anche quando blocchi Windows (Win+L) o spegni/esci dalla sessione.
 
 ### Scarica e installa
 
@@ -136,7 +137,7 @@ LocalCrypt non è mai stato sottoposto a un audit di sicurezza indipendente. Per
 
 ### What it does, in practice
 
-You protect a local folder (including one synced with a cloud service) and LocalCrypt encrypts both file contents and file names/paths. Once unlocked, it shows up as a regular drive (`V:`–`Z:`), with no network shares involved.
+You protect a local folder (including one synced with a cloud service) and LocalCrypt encrypts both file contents and file names/paths. Once unlocked, it shows up as a regular drive (letters `A:` to `Z:`, when available), with no network shares involved.
 
 <p align="center"><img src="docs/screenshots/nuovo-volume.png" alt="New volume tab" width="520"></p>
 
@@ -146,6 +147,7 @@ You protect a local folder (including one synced with a cloud service) and Local
 - **Windows Hello / TPM, if you want it.** For convenient unlock on this PC. Password and recovery key remain the portable way in.
 - **Unlock from Home.** Double-click a volume and choose password or Windows Hello. From the recovery tab you can change your password: you get a new recovery key and the old one stops working.
 - **Moved your vault?** If the folder can't be found, Home tells you and lets you relink it without losing its assigned drive letter.
+- **Remove from Home.** Remove a locked vault from the list and free its assigned drive letter without deleting encrypted files.
 - **First vault, no prep.** By default LocalCrypt creates `Documents\LocalCrypt\<Volume name>`. You can pick another parent folder, or encrypt an existing folder in place.
 - **Recovery key.** Shown when you create the vault, with Copy and Save buttons. It's 48 hexadecimal characters in groups of 6 (24 random bytes). It unlocks the vault or resets the password: keep it somewhere else.
 - **Password.** Minimum 6 characters, but if what's inside matters to you, pick a long passphrase that's yours alone.
@@ -165,7 +167,7 @@ v1 and v2 vaults keep working for reading and writing. New (v3) vaults use authe
 - **It lives in the tray.** If you close the window with the X, LocalCrypt hides in the notification area and your volumes stay mounted. The tray menu offers *Open*, *Lock all volumes* and *Exit* (unmounts everything and quits).
 - **One window only.** Launching LocalCrypt while it's already running brings the open window to the front.
 - **From the command line.** `LocalCrypt.exe --lock` locks all volumes of the running instance (if the app isn't running, it does nothing).
-- **It locks itself.** A volume unmounts 60 seconds after unlock; if there's work in progress at that moment, it waits for it to finish. It also locks right away when you lock Windows (Win+L) or shut down / sign out.
+- **It locks itself.** A volume unmounts after 60 seconds of inactivity. I/O operations renew the timer without interrupting an upload in progress. It also locks right away when you lock Windows (Win+L) or shut down / sign out.
 
 ### Download and install
 

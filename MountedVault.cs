@@ -14,7 +14,7 @@ public sealed class MountedVault : IDisposable
     private readonly DokanVaultFileSystem _fileSystem;
     private readonly System.Threading.Timer _autoLockTimer;
     private readonly object _stateLock = new();
-    private readonly long _unlockTick = Environment.TickCount64;
+    private long _lastActivityTick = Environment.TickCount64;
     private DokanInstance? _dokanInstance;
     private int _activeOperations;
     private int _lockWorkerRunning;
@@ -41,7 +41,8 @@ public sealed class MountedVault : IDisposable
     {
         get
         {
-            var elapsed = TimeSpan.FromMilliseconds(Environment.TickCount64 - _unlockTick);
+            var elapsed = TimeSpan.FromMilliseconds(
+                Environment.TickCount64 - Interlocked.Read(ref _lastActivityTick));
             var remaining = AutoLockTimeout - elapsed;
             return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
@@ -92,6 +93,7 @@ public sealed class MountedVault : IDisposable
                 return null;
 
             Interlocked.Increment(ref _activeOperations);
+            Interlocked.Exchange(ref _lastActivityTick, Environment.TickCount64);
         }
 
         RaiseStateChanged();
@@ -162,10 +164,33 @@ public sealed class MountedVault : IDisposable
 
     private void CheckAutoLock()
     {
-        if (AutoLockRemaining <= TimeSpan.Zero)
-            RequestLock();
-        else
+        var shouldLock = false;
+        lock (_stateLock)
+        {
+            if (_disposed || _pendingLock)
+                return;
+
+            if (ActiveOperations > 0)
+            {
+                Interlocked.Exchange(ref _lastActivityTick, Environment.TickCount64);
+            }
+            else if (AutoLockRemaining <= TimeSpan.Zero)
+            {
+                _pendingLock = true;
+                _autoLockTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                shouldLock = true;
+            }
+        }
+
+        if (shouldLock)
+        {
             RaiseStateChanged();
+            TryStartLockWorker();
+        }
+        else
+        {
+            RaiseStateChanged();
+        }
     }
 
     private void TryStartLockWorker()
