@@ -7,39 +7,39 @@
 <a id="italiano"></a>
 ## Italiano
 
-**LocalCrypt cifra le tue cartelle e le trasforma in un disco virtuale che si apre solo quando lo sblocchi tu.** È un'app per Windows che vive nell'area di notifica (.NET 8) e usa Dokany per montare i vault. Niente server, niente account, niente aggiornamenti che arrivano senza che tu li voglia.
+**LocalCrypt cifra le tue cartelle e le trasforma in un disco virtuale che si apre solo quando lo sblocchi tu.** È un'app per Windows che vive nell'area di notifica (.NET 8) e usa Dokany per montare i vault.
 
 <p align="center"><img src="docs/screenshots/vault-sbloccato.png" alt="LocalCrypt con un vault sbloccato come unità X: e, sotto, la cartella cifrata sul disco" width="860"></p>
-<p align="center"><em>A sinistra l'app con un vault sbloccato. In alto a destra il disco virtuale X: come lo vedi tu, in basso la cartella cifrata com'è davvero sul disco: solo blob e nomi illeggibili.</em></p>
+<p align="center"><em>A sinistra l'app con un vault sbloccato. In alto a destra il disco virtuale X: come lo vedi tu, in basso la cartella cifrata com'è davvero sul disco. </em></p>
 
 ### Come la pensiamo
 
-- **Nessun server.** Tutto succede sul tuo PC. Non c'è nessun backend che possa raccogliere dati, chiavi o statistiche, perché semplicemente non esiste.
+- **Nessun server.** Tutto viene elaborato sul tuo PC. Non c'è nessun backend che possa raccogliere dati, chiavi o statistiche, perché semplicemente non esiste.
 - **Gli aggiornamenti li decidi tu.** Se una versione ti funziona, tienila. Se vuoi aggiornare, scarichi l'ultima dalla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases) e la installi quando ti va.
 - **Nessun abbonamento.** È software libero, licenza MIT.
 - **Il vault viaggia con te.** La cartella cifrata è autosufficiente: mettila dove vuoi (disco, chiavetta, cartella sincronizzata sul cloud) e sbloccala da qualsiasi PC con LocalCrypt, con la password o con la chiave di recupero.
 
-### Cosa serve
+### Requisiti minimi
 
 - Windows 10 (versione 2004, build 19041) o più recente, a 64 bit.
 - Il driver [Dokany](https://github.com/dokan-dev/dokany) per montare i volumi. Puoi installarlo insieme a LocalCrypt (vedi sotto).
 
 ### Cosa fa, in pratica
 
-Proteggi una cartella locale (anche una sincronizzata con un servizio cloud) e LocalCrypt cifra sia i contenuti sia i nomi e i percorsi dei file. Quando la sblocchi, la ritrovi come un normale disco (lettere da `A:` a `Z:`, se disponibili), senza condivisioni di rete di mezzo.
+Proteggi una cartella locale oppure sincronizzata con un servizio cloud e LocalCrypt cifra sia i contenuti sia i nomi e i percorsi dei file. Quando la sblocchi, la ritrovi come un normale disco (lettere da `A:` a `Z:`, se disponibili)
 
 <p align="center"><img src="docs/screenshots/nuovo-volume.png" alt="Scheda Nuovo volume" width="520"></p>
 
-- **Disco virtuale al volo.** Letture e scritture passano da Dokany: non viene creata nessuna cache né cartella temporanea con file in chiaro.
+- **Disco virtuale.** Letture e scritture passano da Dokany: non viene creata nessuna cache né cartella temporanea con file in chiaro.
 - **Crittografia.** AES-256-GCM per contenuti, percorsi e master key. Le chiavi si ricavano da password e chiave di recupero con PBKDF2-SHA512 (600.000 iterazioni) e un salt casuale.
 - **Nomi illeggibili.** I percorsi interni sono cifrati e salvati come nomi opachi `.lc` / `.lcd`.
-- **Windows Hello / TPM, se vuoi.** Per sbloccare comodamente su questo PC. Password e chiave di recupero restano il modo portabile.
+- **Windows Hello / TPM.** Per sbloccare comodamente le cartelle dal tuo pc. Password e chiave di recupero restano il modo portatile.
 - **Sblocco dalla Home.** Doppio clic su un volume e scegli password o Windows Hello. Dalla scheda di recupero puoi cambiare password: ti viene data una nuova chiave di recupero e la vecchia smette di funzionare.
 - **Vault spostato?** Se la cartella non si trova più, la Home te lo dice e ti lascia ricollegarla senza perdere la lettera di unità assegnata.
 - **Rimozione dalla Home.** Rimuove un vault bloccato dall'elenco e libera la lettera assegnata, senza cancellare i file cifrati.
 - **Primo vault senza preparativi.** Per default LocalCrypt crea `Documenti\LocalCrypt\<Nome volume>`. Puoi scegliere un'altra cartella padre oppure cifrare sul posto una cartella che hai già.
 - **Chiave di recupero.** Te la mostra alla creazione, con i pulsanti Copia e Salva. Sono 48 caratteri esadecimali a gruppi di 6 (24 byte casuali). Serve per sbloccare il vault o reimpostare la password: conservala altrove.
-- **Password.** Minimo 6 caratteri, ma se ti sta a cuore quello che c'è dentro scegli una passphrase lunga e solo tua.
+- **Password.** Minimo 6 caratteri.
 - **Chiavi trattate con cura.** Vivono in un buffer nativo bloccato in RAM, protetto con `CryptProtectMemory` e azzerato dopo l'uso o allo smontaggio.
 
 <p align="center"><img src="docs/screenshots/home-vault-spostato.png" alt="Home di LocalCrypt con due vault spostati e il pulsante Individua vault" width="520"></p>
@@ -62,7 +62,7 @@ I vault v1 e v2 continuano a funzionare in lettura e scrittura. I nuovi vault (v
 
 L'installer non chiede i permessi di amministratore: installa per il tuo utente. L'unica eccezione è il driver Dokany, facoltativo, per cui Windows chiede conferma (UAC).
 
-1. Vai alla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases).
+1. Vai alla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases) oppure (https://home.ciaodev.cc.cd/dettaglio?app=LocalCrypt)
 2. Scarica l'installer della versione che preferisci.
 3. *(Consigliato)* Controlla che l'hash SHA-256 coincida con quello scritto nella release:
    ```powershell
