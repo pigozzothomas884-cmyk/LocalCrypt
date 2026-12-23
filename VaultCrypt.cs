@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -165,7 +167,8 @@ namespace LocalCrypt
             string diskName,
             ReadOnlySpan<byte> password,
             bool enableTpm,
-            string? keyCredentialName = null)
+            string? keyCredentialName = null,
+            bool encryptExistingItems = false)
         {
             Directory.CreateDirectory(encryptedFolder);
             byte[] masterKey = RandomNumberGenerator.GetBytes(32);
@@ -193,9 +196,35 @@ namespace LocalCrypt
                     meta.KeyCredentialName = keyCredentialName;
                 }
 
-                File.WriteAllText(
-                    Path.Combine(encryptedFolder, MetaFileName),
-                    JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+                var hadEncryptedEntries = encryptExistingItems && HasEncryptedEntries(encryptedFolder);
+                WriteMetadataAtomic(encryptedFolder, meta);
+
+                if (encryptExistingItems)
+                {
+                    try
+                    {
+                        EncryptExistingFolderInPlace(encryptedFolder, masterKey, formatVersion: 3);
+                    }
+                    catch
+                    {
+                        // Se nessun file è stato cifrato, la cartella è tornata come prima:
+                        // togli il metadata, così non risulta un vault a metà.
+                        if (!hadEncryptedEntries && !HasEncryptedEntries(encryptedFolder))
+                        {
+                            try
+                            {
+                                var metaPath = Path.Combine(encryptedFolder, MetaFileName);
+                                if (File.Exists(metaPath))
+                                    File.Delete(metaPath);
+                            }
+                            catch
+                            {
+                                // Il metadata resta: i file cifrati ci sono già.
+                            }
+                        }
+                        throw;
+                    }
+                }
 
                 return recoveryKey;
             }
@@ -206,6 +235,28 @@ namespace LocalCrypt
                 CryptographicOperations.ZeroMemory(saltRec);
                 CryptographicOperations.ZeroMemory(recoveryBytes);
             }
+        }
+
+        private static bool HasEncryptedEntries(string folder) =>
+            Directory.EnumerateFiles(folder, "*.lc", SearchOption.TopDirectoryOnly).Any()
+            || Directory.EnumerateFiles(folder, "*.lcd", SearchOption.TopDirectoryOnly).Any();
+
+        private static void WriteMetadataAtomic(string folder, VaultMetadata meta)
+        {
+            var metaPath = Path.Combine(folder, MetaFileName);
+            var temporaryPath = metaPath + ".tmp";
+            using (var stream = new FileStream(
+                       temporaryPath,
+                       FileMode.Create,
+                       FileAccess.Write,
+                       FileShare.None,
+                       4096,
+                       FileOptions.WriteThrough))
+            {
+                JsonSerializer.Serialize(stream, meta, new JsonSerializerOptions { WriteIndented = true });
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporaryPath, metaPath, overwrite: true);
         }
 
         public static byte[] UnlockMasterKey(string encryptedFolder, ReadOnlySpan<byte> secret, bool isRecoveryKey)
@@ -536,10 +587,13 @@ namespace LocalCrypt
                 .Where(f =>
                 {
                     string name = Path.GetFileName(f);
-                    return !name.Equals(MetaFileName, StringComparison.OrdinalIgnoreCase);
+                    return !name.Equals(MetaFileName, StringComparison.OrdinalIgnoreCase)
+                        && !name.Equals(MetaFileName + ".tmp", StringComparison.OrdinalIgnoreCase);
                 })
                 .ToArray();
 
+            var movedDestinations = new List<string>();
+            var originalDeleted = false;
             try
             {
                 foreach (var dir in sourceDirs)
@@ -556,22 +610,44 @@ namespace LocalCrypt
                 foreach (var staged in Directory.GetFiles(stagingRoot))
                 {
                     string destination = Path.Combine(folderRoot, Path.GetFileName(staged));
-                    File.Move(staged, destination);
+                    File.Move(staged, destination, overwrite: true);
+                    movedDestinations.Add(destination);
                 }
 
                 foreach (var file in sourceFiles)
+                {
                     File.Delete(file);
+                    originalDeleted = true;
+                }
 
+                originalDeleted = true;
                 foreach (var dir in Directory.GetDirectories(folderRoot))
                 {
                     if (!dir.EndsWith(".lc", StringComparison.OrdinalIgnoreCase))
                         Directory.Delete(dir, recursive: true);
                 }
             }
+            catch
+            {
+                // Se nessun originale è stato cancellato, rimuovi i blocchi già spostati:
+                // la cartella torna com'era e si può riprovare.
+                if (!originalDeleted)
+                {
+                    foreach (var destination in movedDestinations)
+                    {
+                        try { File.Delete(destination); }
+                        catch { }
+                    }
+                }
+                throw;
+            }
             finally
             {
                 if (Directory.Exists(stagingRoot))
-                    Directory.Delete(stagingRoot, recursive: true);
+                {
+                    try { Directory.Delete(stagingRoot, recursive: true); }
+                    catch { }
+                }
             }
         }
     }

@@ -717,11 +717,25 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         out long totalNumberOfFreeBytes,
         IDokanFileInfo info)
     {
-        var drive = new DriveInfo(Path.GetPathRoot(_root)!);
-        freeBytesAvailable = drive.AvailableFreeSpace;
-        totalNumberOfBytes = drive.TotalSize;
-        totalNumberOfFreeBytes = drive.TotalFreeSpace;
-        return DokanResult.Success;
+        try
+        {
+            var root = Path.GetPathRoot(_root);
+            if (string.IsNullOrEmpty(root))
+                throw new IOException("Percorso del vault non valido.");
+            var drive = new DriveInfo(root);
+            freeBytesAvailable = drive.AvailableFreeSpace;
+            totalNumberOfBytes = drive.TotalSize;
+            totalNumberOfFreeBytes = drive.TotalFreeSpace;
+            return DokanResult.Success;
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError($"Dokan GetDiskFreeSpace failed: {ex}");
+            freeBytesAvailable = 0;
+            totalNumberOfBytes = 0;
+            totalNumberOfFreeBytes = 0;
+            return MapException(ex);
+        }
     }
 
     public NtStatus GetVolumeInformation(

@@ -29,6 +29,11 @@ internal static class Program
             return;
 
         ApplicationConfiguration.Initialize();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => ShowUnexpectedError(e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            ShowUnexpectedError(e.ExceptionObject as Exception);
+
         DokanHost.TryCreate(out var host, out var runtimeError);
         if (runtimeError is not null)
         {
@@ -38,8 +43,33 @@ internal static class Program
             return;
         }
 
-        Application.Run(new MainForm(PipeName, host, null));
+        try
+        {
+            Application.Run(new MainForm(PipeName, host, null));
+        }
+        catch (Exception ex)
+        {
+            ShowUnexpectedError(ex);
+            host?.Dispose();
+        }
         GC.KeepAlive(_singleInstanceMutex);
+    }
+
+    private static void ShowUnexpectedError(Exception? exception)
+    {
+        try
+        {
+            MessageBox.Show(
+                $"Si è verificato un errore imprevisto in LocalCrypt.\n\n{exception?.Message}\n\n" +
+                "Se la finestra resta aperta, controlla i volumi montati. Se l'errore si ripete, chiudi e riapri LocalCrypt.",
+                "LocalCrypt",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+        catch
+        {
+            // Se anche il messaggio fallisce non c'è altro modo di avvisare l'utente.
+        }
     }
 
     private static void SendIpcCommand(string command)
@@ -51,7 +81,7 @@ internal static class Program
             using var writer = new StreamWriter(client) { AutoFlush = true };
             writer.WriteLine(command);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or InvalidOperationException)
         {
             Trace.TraceError($"LocalCrypt IPC command failed: {ex.Message}");
         }
@@ -300,6 +330,11 @@ public sealed class MainForm : Form
         Shown += async (_, _) =>
         {
             StartIpcListener();
+            if (_catalog.LoadError is not null)
+            {
+                MessageBox.Show(this, _catalog.LoadError, "LocalCrypt — catalogo volumi",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
             await CheckHelloSupportAsync();
             RefreshCards();
         };
@@ -400,21 +435,30 @@ public sealed class MainForm : Form
                     using var reader = new StreamReader(server);
                     var command = await reader.ReadLineAsync();
                     if (command == "LOCK")
-                        BeginInvoke((Action)LockAll);
+                        InvokeOnUiThread(LockAll);
                     else if (command == "SHOW")
-                        BeginInvoke((Action)RestoreWindow);
+                        InvokeOnUiThread(RestoreWindow);
                 }
-                catch (ObjectDisposedException) when (Volatile.Read(ref _shutdownStarted) != 0)
+                catch (Exception ex) when (ex is IOException
+                                           or UnauthorizedAccessException
+                                           or InvalidOperationException)
                 {
-                    return;
-                }
-                catch (IOException ex)
-                {
+                    // ObjectDisposedException deriva da InvalidOperationException.
+                    if (Volatile.Read(ref _shutdownStarted) != 0)
+                        return;
                     Trace.TraceError($"LocalCrypt IPC listener failed: {ex.Message}");
                     await Task.Delay(200);
                 }
             }
         });
+    }
+
+    private void InvokeOnUiThread(Action action)
+    {
+        if (IsDisposed)
+            return;
+        try { BeginInvoke(action); }
+        catch (InvalidOperationException) { }
     }
 
     private void RestoreWindow()
@@ -465,6 +509,19 @@ public sealed class MainForm : Form
     }
 
     private async Task CreateVaultAsync()
+    {
+        try
+        {
+            await CreateVaultCoreAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Impossibile creare il vault:\n{ex.Message}", "LocalCrypt",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task CreateVaultCoreAsync()
     {
         if (string.IsNullOrWhiteSpace(_newVaultFolder)
             || (_encryptExistingFolder.Checked && !Directory.Exists(_newVaultFolder)))
@@ -584,21 +641,9 @@ public sealed class MainForm : Form
                 vaultName,
                 password,
                 _enableHello.Checked,
-                credentialName);
+                credentialName,
+                encryptExistingItems: hasItems);
             metadataCreated = true;
-
-            if (hasItems)
-            {
-                var masterKey = VaultCrypto.UnlockMasterKey(vaultFolder, password, isRecoveryKey: false);
-                try
-                {
-                    VaultCrypto.EncryptExistingFolderInPlace(vaultFolder, masterKey, formatVersion: 3);
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(masterKey);
-                }
-            }
 
             _catalog.AddOrUpdate(vaultFolder, drive);
             RefreshCards();
@@ -971,26 +1016,21 @@ public sealed class MainForm : Form
 
     private void OnVaultStateChanged(MountedVault vault)
     {
-        if (IsDisposed || !IsHandleCreated)
-            return;
-        try { BeginInvoke((Action)RefreshCards); }
-        catch (InvalidOperationException) { }
+        // La Home si aggiorna col timer (1 secondo): le operazioni I/O non caricano la thread UI.
     }
 
     private void OnVaultLocked(MountedVault vault)
     {
         if (IsDisposed || !IsHandleCreated)
             return;
-        try
+        InvokeOnUiThread(() =>
         {
-            BeginInvoke((Action)(() =>
-            {
-                lock (_mountedLock)
-                    _mounted.Remove(vault.EncryptedFolder);
-                RefreshCards();
-            }));
-        }
-        catch (InvalidOperationException) { }
+            if (IsDisposed)
+                return;
+            lock (_mountedLock)
+                _mounted.Remove(vault.EncryptedFolder);
+            RefreshCards();
+        });
     }
 
     private void RefreshCards()
@@ -998,6 +1038,18 @@ public sealed class MainForm : Form
         if (IsDisposed)
             return;
 
+        try
+        {
+            RefreshCardsCore();
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError($"Home refresh failed: {ex}");
+        }
+    }
+
+    private void RefreshCardsCore()
+    {
         foreach (var entry in _catalog.Entries)
         {
             if (!_vaultCardsByPath.TryGetValue(entry.FolderPath, out var card))
@@ -1058,14 +1110,34 @@ public sealed class MainForm : Form
         };
         var copy = CreateButton("Copia");
         copy.Location = new Point(16, 100);
-        copy.Click += (_, _) => Clipboard.SetText(recoveryKey);
+        copy.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(recoveryKey);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Impossibile copiare negli appunti:\n{ex.Message}", "LocalCrypt",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
         var save = CreateButton("Salva...");
         save.Location = new Point(112, 100);
         save.Click += (_, _) =>
         {
             using var dialog = new SaveFileDialog { Filter = "File di testo (*.txt)|*.txt", FileName = "LocalCrypt-Recovery.txt" };
-            if (dialog.ShowDialog(this) == DialogResult.OK)
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return;
+            try
+            {
                 File.WriteAllText(dialog.FileName, recoveryKey);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Impossibile salvare il file:\n{ex.Message}", "LocalCrypt",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         };
         var close = CreateButton("Chiudi");
         close.Location = new Point(416, 100);

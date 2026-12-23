@@ -98,9 +98,15 @@ internal static class ChunkedAesGcmFile
 
         using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         Span<byte> fileId = stackalloc byte[16];
+        var previousHeader = new byte[HeaderSize];
+        long previousFileLength = 0;
+        var headerCaptured = false;
         try
         {
             var oldLength = ReadHeader(stream, key, fileId, relativePath, out var formatVersion);
+            previousFileLength = stream.Length;
+            ReadPreviousHeader(stream, previousHeader);
+            headerCaptured = true;
             var newLength = Math.Max(oldLength, offset + source.Length);
             var oldChunkCount = GetChunkCount(oldLength);
             var lastChunk = (newLength - 1) / ChunkSize;
@@ -145,7 +151,17 @@ internal static class ChunkedAesGcmFile
             stream.Flush(flushToDisk: true);
             return newLength;
         }
-        finally { CryptographicOperations.ZeroMemory(fileId); }
+        catch
+        {
+            if (headerCaptured)
+                TryRollback(stream, previousHeader, previousFileLength);
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(fileId);
+            CryptographicOperations.ZeroMemory(previousHeader);
+        }
     }
 
     public static long SetLength(
@@ -159,11 +175,17 @@ internal static class ChunkedAesGcmFile
 
         using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         Span<byte> fileId = stackalloc byte[16];
+        var previousHeader = new byte[HeaderSize];
+        long previousFileLength = 0;
+        var headerCaptured = false;
         try
         {
             var oldLength = ReadHeader(stream, key, fileId, relativePath, out var formatVersion);
             if (oldLength == newLength)
                 return newLength;
+            previousFileLength = stream.Length;
+            ReadPreviousHeader(stream, previousHeader);
+            headerCaptured = true;
 
             var oldChunkCount = GetChunkCount(oldLength);
             var newChunkCount = GetChunkCount(newLength);
@@ -206,7 +228,17 @@ internal static class ChunkedAesGcmFile
             stream.Flush(flushToDisk: true);
             return newLength;
         }
-        finally { CryptographicOperations.ZeroMemory(fileId); }
+        catch
+        {
+            if (headerCaptured)
+                TryRollback(stream, previousHeader, previousFileLength);
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(fileId);
+            CryptographicOperations.ZeroMemory(previousHeader);
+        }
     }
 
     public static void EncryptPlainFile(
@@ -372,8 +404,9 @@ internal static class ChunkedAesGcmFile
             if (length < 0)
                 throw new CryptographicException("Dimensione del file cifrato non valida.");
             var expectedLength = checked(HeaderSize + GetChunkCount(length) * RecordSize);
-            if (stream.Length != expectedLength)
-                throw new CryptographicException("Dimensione del file cifrato non valida.");
+            // Byte in eccesso in coda sono ignorati: possono restare dopo una scrittura interrotta.
+            if (stream.Length < expectedLength)
+                throw new CryptographicException("File cifrato incompleto.");
             return length;
         }
         finally
@@ -482,6 +515,28 @@ internal static class ChunkedAesGcmFile
         {
             CryptographicOperations.ZeroMemory(record);
             CryptographicOperations.ZeroMemory(associatedData);
+        }
+    }
+
+    private static void ReadPreviousHeader(Stream stream, byte[] destination)
+    {
+        stream.Position = 0;
+        stream.ReadExactly(destination);
+    }
+
+    private static void TryRollback(FileStream stream, byte[] previousHeader, long previousFileLength)
+    {
+        try
+        {
+            if (stream.Length > previousFileLength)
+                stream.SetLength(previousFileLength);
+            stream.Position = 0;
+            stream.Write(previousHeader);
+            stream.Flush(flushToDisk: true);
+        }
+        catch
+        {
+            // Il rollback è un tentativo: con disco pieno o rimosso può non riuscire.
         }
     }
 

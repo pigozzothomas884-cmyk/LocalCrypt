@@ -16,6 +16,8 @@ public sealed class VaultCardControl : UserControl
     private readonly Button _remove = new();
     private bool _isLegacy;
     private string? _availabilityError;
+    private DateTime _metadataStamp = DateTime.MinValue;
+    private bool _metadataCached;
 
     public VaultCatalogEntry Entry { get; }
 
@@ -160,17 +162,28 @@ public sealed class VaultCardControl : UserControl
 
     private void RefreshAvailability()
     {
-        _isLegacy = false;
-        _availabilityError = null;
         if (!VaultCrypto.IsVault(Entry.FolderPath))
         {
+            _isLegacy = false;
+            _metadataCached = false;
             _availabilityError = "Cartella vault non trovata — individua di nuovo la cartella.";
             return;
         }
 
         try
         {
+            var metadataPath = Path.Combine(Entry.FolderPath, VaultCrypto.MetaFileName);
+            var stamp = File.GetLastWriteTimeUtc(metadataPath);
+            if (_metadataCached && stamp == _metadataStamp)
+            {
+                _availabilityError = null;
+                return;
+            }
+
             _isLegacy = VaultCrypto.ReadMetadata(Entry.FolderPath).FormatVersion < 3;
+            _availabilityError = null;
+            _metadataStamp = stamp;
+            _metadataCached = true;
         }
         catch (Exception ex) when (ex is IOException
                                    or UnauthorizedAccessException
@@ -178,6 +191,7 @@ public sealed class VaultCardControl : UserControl
                                    or System.Security.Cryptography.CryptographicException
                                    or InvalidDataException)
         {
+            _metadataCached = false;
             _availabilityError = $"Metadati vault non leggibili — {ex.Message}";
         }
     }

@@ -79,6 +79,19 @@ public sealed class MountedVault : IDisposable
         }
         catch
         {
+            if (_dokanInstance is not null)
+            {
+                try
+                {
+                    _host.Unmount(DriveLetter);
+                    _dokanInstance.Dispose();
+                }
+                catch (Exception unmountError)
+                {
+                    Trace.TraceError($"Dokan unmount after failed mount failed for {DriveLetter}: {unmountError}");
+                }
+                _dokanInstance = null;
+            }
             _fileSystem?.Dispose();
             _masterKey.Dispose();
             throw;
