@@ -1,0 +1,32 @@
+name: Test build (non-release)
+
+# Solo per il ramo di test: esegue test e build, senza installer, senza
+# artifact e senza release. Non tocca main e non produce nulla che il sito
+# possa scambiare per una versione da pubblicare.
+
+on:
+  push:
+    branches: [ test/fix-crash-hardening ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run tests (Release)
+        run: dotnet test tests\LocalCrypt.Tests\LocalCrypt.Tests.csproj --configuration Release
+
+      - name: Build app (Release)
+        run: dotnet build LocalCrypt.csproj --configuration Release
