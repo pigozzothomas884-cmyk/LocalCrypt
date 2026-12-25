@@ -11,7 +11,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\InstallerIcon.ico
 UninstallDisplayIcon={app}\LocalCrypt.exe
 OutputDir=..\dist
+#ifdef TestBuild
+OutputBaseFilename=LocalCrypt-TEST-Setup-1.0.0
+#else
 OutputBaseFilename=LocalCrypt-Setup-1.0.0
+#endif
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

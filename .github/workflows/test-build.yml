@@ -1,8 +1,8 @@
 name: Test build (non-release)
 
-# Solo per il ramo di test: esegue test e build, senza installer, senza
-# artifact e senza release. Non tocca main e non produce nulla che il sito
-# possa scambiare per una versione da pubblicare.
+# Solo per il ramo di test: esegue test e build, crea un installer marcato
+# TEST e lo carica come artifact. Non tocca main, non crea release e non usa
+# nomi uguali a quelli della versione pubblicata.
 
 on:
   push:
@@ -28,5 +28,38 @@ jobs:
       - name: Run tests (Release)
         run: dotnet test tests\LocalCrypt.Tests\LocalCrypt.Tests.csproj --configuration Release
 
-      - name: Build app (Release)
-        run: dotnet build LocalCrypt.csproj --configuration Release
+      - name: Restore Windows runtime dependencies
+        run: dotnet restore LocalCrypt.csproj -r win-x64
+
+      - name: Publish Windows x64
+        run: dotnet publish LocalCrypt.csproj --no-restore -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o ./publish
+
+      - name: Download and verify Dokany installer
+        shell: pwsh
+        run: |
+          $uri = "https://github.com/dokan-dev/dokany/releases/download/v2.3.1.1000/DokanSetup.exe"
+          $destination = "prerequisites\DokanSetup.exe"
+          $expectedSha256 = "bf602263a594f595b4fdd8c4e822172b103de93f07fd6a51a8ff69569bfd1460"
+          New-Item -ItemType Directory -Path "prerequisites" -Force | Out-Null
+          Invoke-WebRequest -Uri $uri -OutFile $destination
+          $actualSha256 = (Get-FileHash -Path $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "Dokany installer SHA-256 mismatch: $actualSha256"
+          }
+
+      - name: Build TEST Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc /DTestBuild packaging\LocalCrypt.iss
+
+      - name: Upload TEST Windows Installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: LocalCrypt-TEST-win-x64
+          path: ./dist/LocalCrypt-TEST-Setup-1.0.0.exe
+          if-no-files-found: error
+          retention-days: 3
