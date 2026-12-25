@@ -37,7 +37,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         FileAttributes attributes,
         IDokanFileInfo info)
     {
-        using var operation = _vault.TryBeginOperation();
+        using var operation = _vault.TryBeginOperation(activity: false);
         if (operation is null)
             return DokanResult.AccessDenied;
 
@@ -145,6 +145,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
                 info.Context = context;
                 info.IsDirectory = false;
                 _openContexts.Add(context);
+                operation.MarkActivity();
 
                 return exists && mode is FileMode.Create or FileMode.OpenOrCreate
                     ? DokanResult.AlreadyExists
@@ -304,7 +305,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
 
     public NtStatus FlushFileBuffers(string fileName, IDokanFileInfo info)
     {
-        using var operation = _vault.TryBeginOperation();
+        using var operation = _vault.TryBeginOperation(activity: false);
         if (operation is null)
             return DokanResult.AccessDenied;
 
@@ -325,7 +326,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
     public NtStatus GetFileInformation(string fileName, out FileInformation fileInfo, IDokanFileInfo info)
     {
         fileInfo = new FileInformation();
-        using var operation = _vault.TryBeginOperation();
+        using var operation = _vault.TryBeginOperation(activity: false);
         if (operation is null)
             return DokanResult.AccessDenied;
         try
@@ -370,7 +371,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         IDokanFileInfo info)
     {
         files = new List<FileInformation>();
-        using var operation = _vault.TryBeginOperation();
+        using var operation = _vault.TryBeginOperation(activity: false);
         if (operation is null)
             return DokanResult.AccessDenied;
         try
@@ -410,7 +411,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
 
     public NtStatus SetFileAttributes(string fileName, FileAttributes attributes, IDokanFileInfo info)
     {
-        using var operation = _vault.TryBeginOperation();
+        using var operation = _vault.TryBeginOperation(activity: false);
         if (operation is null)
             return DokanResult.AccessDenied;
         try
@@ -436,7 +437,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         DateTime? lastWriteTime,
         IDokanFileInfo info)
     {
-        using var operation = _vault.TryBeginOperation();
+        using var operation = _vault.TryBeginOperation(activity: false);
         if (operation is null)
             return DokanResult.AccessDenied;
         try

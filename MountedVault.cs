@@ -17,6 +17,7 @@ public sealed class MountedVault : IDisposable
     private long _lastActivityTick = Environment.TickCount64;
     private DokanInstance? _dokanInstance;
     private int _activeOperations;
+    private int _activeActivityOperations;
     private int _lockWorkerRunning;
     private bool _pendingLock;
     private bool _disposed;
@@ -98,19 +99,25 @@ public sealed class MountedVault : IDisposable
         }
     }
 
-    internal IDisposable? TryBeginOperation()
+    internal OperationLease? TryBeginOperation(bool activity = true)
     {
+        OperationLease lease;
         lock (_stateLock)
         {
             if (_disposed || _pendingLock)
                 return null;
 
             Interlocked.Increment(ref _activeOperations);
-            Interlocked.Exchange(ref _lastActivityTick, Environment.TickCount64);
+            lease = new OperationLease(this, activity);
+            if (activity)
+            {
+                Interlocked.Increment(ref _activeActivityOperations);
+                Interlocked.Exchange(ref _lastActivityTick, Environment.TickCount64);
+            }
         }
 
         RaiseStateChanged();
-        return new OperationLease(this);
+        return lease;
     }
 
     public void RequestLock()
@@ -185,7 +192,8 @@ public sealed class MountedVault : IDisposable
 
             if (ActiveOperations > 0)
             {
-                Interlocked.Exchange(ref _lastActivityTick, Environment.TickCount64);
+                if (Volatile.Read(ref _activeActivityOperations) > 0)
+                    Interlocked.Exchange(ref _lastActivityTick, Environment.TickCount64);
             }
             else if (AutoLockRemaining <= TimeSpan.Zero)
             {
@@ -251,8 +259,10 @@ public sealed class MountedVault : IDisposable
         }
     }
 
-    private void CompleteOperation()
+    private void CompleteOperation(bool wasActivity)
     {
+        if (wasActivity)
+            Interlocked.Decrement(ref _activeActivityOperations);
         var remaining = Interlocked.Decrement(ref _activeOperations);
         if (remaining < 0)
             throw new InvalidOperationException("Contatore ActiveOperations incoerente.");
@@ -282,12 +292,43 @@ public sealed class MountedVault : IDisposable
         catch (Exception ex) { Trace.TraceError($"Vault state handler failed: {ex}"); }
     }
 
-    private sealed class OperationLease : IDisposable
+    internal sealed class OperationLease : IDisposable
     {
         private MountedVault? _owner;
+        private bool _activity;
 
-        public OperationLease(MountedVault owner) => _owner = owner;
+        public OperationLease(MountedVault owner, bool activity)
+        {
+            _owner = owner;
+            _activity = activity;
+        }
 
-        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.CompleteOperation();
+        public void MarkActivity()
+        {
+            var owner = Volatile.Read(ref _owner);
+            if (owner is null)
+                return;
+
+            lock (owner._stateLock)
+            {
+                if (_owner is null || _activity)
+                    return;
+                _activity = true;
+                Interlocked.Increment(ref owner._activeActivityOperations);
+                Interlocked.Exchange(ref owner._lastActivityTick, Environment.TickCount64);
+            }
+        }
+
+        public void Dispose()
+        {
+            var owner = Interlocked.Exchange(ref _owner, null);
+            if (owner is null)
+                return;
+
+            bool wasActivity;
+            lock (owner._stateLock)
+                wasActivity = _activity;
+            owner.CompleteOperation(wasActivity);
+        }
     }
 }
