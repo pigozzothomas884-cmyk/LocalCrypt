@@ -123,8 +123,8 @@ public sealed class MainForm : Form
         root.Controls.Add(CreateHeader(), 0, 0);
 
         var tabs = new TabControl { Dock = DockStyle.Fill };
-        var homeTab = new TabPage("I miei volumi");
-        var createTab = new TabPage("Nuovo volume");
+        var homeTab = new TabPage("I miei dischi");
+        var createTab = new TabPage("Nuovo disco virtuale");
         _vaultCards = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -137,7 +137,7 @@ public sealed class MainForm : Form
         var vaultListArea = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         _emptyVaults = new Label
         {
-            Text = "Nessun volume aggiunto.\r\nUsa “Aggiungi vault esistente...” per selezionare un vault.",
+            Text = "Nessun disco aggiunto.\r\nUsa \"Aggiungi disco esistente...\" per selezionarne uno.",
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.DimGray,
@@ -153,12 +153,12 @@ public sealed class MainForm : Form
             Padding = new Padding(12),
             BackColor = Color.White
         };
-        var addExisting = CreateButton("Aggiungi vault esistente...");
+        var addExisting = CreateButton("Aggiungi disco esistente...");
         addExisting.Click += (_, _) => AddExistingVault();
         homeButtons.Controls.Add(addExisting);
         homeButtons.Controls.Add(new Label
         {
-            Text = "Doppio clic su un volume per aprire le opzioni di sblocco.",
+            Text = "Doppio clic su un disco per aprire le opzioni di sblocco.",
             AutoSize = true,
             ForeColor = Color.DimGray,
             Margin = new Padding(12, 9, 3, 3)
@@ -191,7 +191,7 @@ public sealed class MainForm : Form
             ForeColor = Color.DimGray,
             Margin = new Padding(3, 10, 3, 10)
         };
-        _vaultName = new TextBox { Text = "Nuovo volume", PlaceholderText = "Nome del volume", Width = 360 };
+        _vaultName = new TextBox { Text = "Nuovo disco", PlaceholderText = "Nome del disco", Width = 360 };
         _vaultName.TextChanged += (_, _) => UpdateNewVaultPathPreview();
         _masterPassword = new TextBox
         {
@@ -235,7 +235,7 @@ public sealed class MainForm : Form
         createLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         createLayout.Controls.Add(new Label
         {
-            Text = "Crea un vault cifrato senza estrarre file in chiaro su disco.",
+            Text = "Crea un vault cifrato.",
             AutoSize = true,
             Font = new Font(Font, FontStyle.Bold),
             Margin = new Padding(3, 3, 3, 12)
@@ -252,7 +252,7 @@ public sealed class MainForm : Form
             {
                 _newVaultFolder = "";
                 chooseFolder.Text = "Scegli cartella da cifrare...";
-                _createFolderPath.Text = "Seleziona una cartella esistente da cifrare sul posto.";
+                _createFolderPath.Text = "Seleziona una cartella esistente da cifrare.";
             }
             else
             {
