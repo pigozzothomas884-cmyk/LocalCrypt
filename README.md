@@ -56,6 +56,7 @@ I vault v1 e v2 continuano a funzionare in lettura e scrittura. I nuovi vault (v
 - **Sta nella tray.** Se chiudi la finestra con la X, LocalCrypt si nasconde nell'area di notifica e i volumi restano montati. Dal menu dell'icona puoi scegliere *Apri*, *Blocca tutti i volumi* o *Esci* (smonta tutto e chiude l'app).
 - **Una sola finestra.** Se riavvii LocalCrypt mentre è già in esecuzione, ti riporta davanti quella aperta.
 - **Da riga di comando.** `LocalCrypt.exe --lock` blocca tutti i volumi dell'istanza in esecuzione (se l'app non è aperta, non fa nulla).
+- **Blocca disco dal volume.** Nella cartella principale del volume trovi il collegamento *!Blocca Disco* con l'icona di LocalCrypt: un doppio clic blocca i volumi (come `--lock`).
 - **Si blocca da solo.** Un volume si smonta dopo 60 secondi di inattività. Le operazioni I/O rinnovano il timer, senza interrompere un upload in corso. Si blocca subito anche quando blocchi Windows (Win+L) o spegni/esci dalla sessione.
 
 ### Scarica e installa
@@ -167,6 +168,7 @@ v1 and v2 vaults keep working for reading and writing. New (v3) vaults use authe
 - **It lives in the tray.** If you close the window with the X, LocalCrypt hides in the notification area and your volumes stay mounted. The tray menu offers *Open*, *Lock all volumes* and *Exit* (unmounts everything and quits).
 - **One window only.** Launching LocalCrypt while it's already running brings the open window to the front.
 - **From the command line.** `LocalCrypt.exe --lock` locks all volumes of the running instance (if the app isn't running, it does nothing).
+- **Lock from the volume.** In the root of the volume there is the *!Blocca Disco* shortcut with the LocalCrypt icon: double-click to lock the volumes (same as `--lock`).
 - **It locks itself.** A volume unmounts after 60 seconds of inactivity. I/O operations renew the timer without interrupting an upload in progress. It also locks right away when you lock Windows (Win+L) or shut down / sign out.
 
 ### Download and install

@@ -18,6 +18,8 @@ public sealed class VaultCatalog
 
     public IReadOnlyList<VaultCatalogEntry> Entries => _entries;
 
+    public string? LoadError { get; }
+
     public VaultCatalog()
     {
         if (!File.Exists(_catalogPath))
@@ -26,8 +28,62 @@ public sealed class VaultCatalog
             return;
         }
 
-        _entries = JsonSerializer.Deserialize<List<VaultCatalogEntry>>(File.ReadAllText(_catalogPath))
-            ?? throw new InvalidDataException("Il catalogo dei vault non contiene una lista valida.");
+        try
+        {
+            var json = File.ReadAllText(_catalogPath);
+            var loaded = JsonSerializer.Deserialize<List<VaultCatalogEntry?>>(json)
+                ?? throw new InvalidDataException("Il catalogo dei vault non contiene una lista valida.");
+
+            _entries = new List<VaultCatalogEntry>();
+            foreach (var entry in loaded)
+            {
+                if (entry is null
+                    || string.IsNullOrWhiteSpace(entry.FolderPath)
+                    || string.IsNullOrWhiteSpace(entry.DriveLetter))
+                    continue;
+
+                try
+                {
+                    entry.FolderPath = Path.GetFullPath(entry.FolderPath);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                _entries.Add(entry);
+            }
+        }
+        catch (Exception ex) when (ex is IOException
+                                   or UnauthorizedAccessException
+                                   or JsonException
+                                   or InvalidDataException
+                                   or NotSupportedException
+                                   or ArgumentException)
+        {
+            _entries = new List<VaultCatalogEntry>();
+            TryKeepCorruptCopy();
+            LoadError =
+                $"Il catalogo dei volumi non è leggibile ({ex.Message}).\n\n" +
+                "LocalCrypt parte con la Home vuota. I vault non vengono toccati: " +
+                "puoi aggiungerli di nuovo con «Aggiungi vault esistente...». " +
+                "Il file originale è stato copiato accanto a sé stesso con un nome che inizia con vaults.json.corrupt-.";
+        }
+    }
+
+    private void TryKeepCorruptCopy()
+    {
+        try
+        {
+            if (!File.Exists(_catalogPath))
+                return;
+            var backupPath = _catalogPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            File.Copy(_catalogPath, backupPath, overwrite: true);
+        }
+        catch
+        {
+            // Se la copia non riesce, il catalogo originale resta comunque al suo posto.
+        }
     }
 
     public void AddOrUpdate(string folderPath, string driveLetter)
