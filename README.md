@@ -16,7 +16,7 @@
 
 - **Nessun server.** Tutto viene elaborato sul tuo PC. Non c'è nessun backend che possa raccogliere dati, chiavi o statistiche, perché semplicemente non esiste.
 - **Gli aggiornamenti li decidi tu.** Se una versione ti funziona, tienila. Se vuoi aggiornare, scarichi l'ultima dalla pagina [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases) e la installi quando ti va.
-- **Nessun abbonamento.** È software libero, licenza MIT.
+- **Nessun abbonamento.** LocalCrypt è distribuito con licenza PolyForm Noncommercial 1.0.0, per usi non commerciali.
 - **Il vault viaggia con te.** La cartella cifrata è autosufficiente: mettila dove vuoi (disco, chiavetta, cartella sincronizzata sul cloud) e sbloccala da qualsiasi PC con LocalCrypt, con la password o con la chiave di recupero.
 
 ### Requisiti minimi
@@ -127,7 +127,7 @@ LocalCrypt non è mai stato sottoposto a un audit di sicurezza indipendente. Per
 
 - **No server.** Everything happens on your PC. There's no backend that could collect data, keys or statistics, because there simply isn't one.
 - **Updates are your call.** If a version works for you, keep it. If you want to upgrade, grab the latest from the [Releases](https://github.com/pigozzothomas884-cmyk/LocalCrypt/releases) page and install it whenever you like.
-- **No subscription.** Free software, MIT license.
+- **No subscription.** LocalCrypt is distributed under the PolyForm Noncommercial 1.0.0 license, for noncommercial purposes.
 - **Your vault travels with you.** The encrypted folder is self-contained: put it anywhere (disk, USB stick, cloud-synced folder) and unlock it from any PC with LocalCrypt, using your password or recovery key.
 
 ### What you need
@@ -228,4 +228,4 @@ LocalCrypt has never undergone an independent security audit. For truly critical
 
 ## Licenza / License
 
-Distribuito sotto licenza MIT. / Distributed under the MIT license. Vedi / See [LICENSE](LICENSE).
+Distribuito sotto licenza PolyForm Noncommercial 1.0.0. / Distributed under the PolyForm Noncommercial 1.0.0 license. Vedi / See [LICENSE](LICENSE).
