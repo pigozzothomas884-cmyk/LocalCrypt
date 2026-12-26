@@ -12,9 +12,12 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
     private readonly string _root;
     private readonly SecureKeyBuffer _key;
     private readonly int _formatVersion;
+    private const string LockTriggerFileName = "!Blocca Disco.lnk";
     private readonly object _entriesLock = new();
     private readonly Dictionary<string, VaultEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<VaultFileContext> _openContexts = new();
+    private readonly byte[]? _lockTriggerBytes;
+    private readonly DateTime _lockTriggerTimestampUtc;
     private bool _disposed;
 
     public DokanVaultFileSystem(MountedVault vault, string root, SecureKeyBuffer key)
@@ -25,6 +28,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         _formatVersion = VaultCrypto.ReadMetadata(_root).FormatVersion;
         if (_formatVersion is < 1 or > 3)
             throw new InvalidDataException($"Versione del vault non supportata: {_formatVersion}.");
+        _lockTriggerBytes = TryCreateLockTriggerShortcut();
+        _lockTriggerTimestampUtc = DateTime.UtcNow;
         LoadEntries();
     }
 
@@ -49,6 +54,20 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
                 info.IsDirectory = true;
                 info.Context = new VaultFileContext(null, true, Array.Empty<byte>(), _formatVersion >= 2, 0);
                 return DokanResult.Success;
+            }
+
+            if (IsLockTriggerPath(relativePath))
+            {
+                if (info.IsDirectory)
+                    return DokanResult.NotADirectory;
+                if (mode == FileMode.CreateNew)
+                    return DokanResult.FileExists;
+                if (mode is FileMode.Create or FileMode.Truncate)
+                    return DokanResult.AccessDenied;
+                info.IsDirectory = false;
+                info.Context = new VaultFileContext(null, false, Array.Empty<byte>(), false, _lockTriggerBytes?.Length ?? 0, isLockTrigger: true);
+                operation.MarkActivity();
+                return mode == FileMode.OpenOrCreate ? DokanResult.AlreadyExists : DokanResult.Success;
             }
 
             lock (_entriesLock)
@@ -166,6 +185,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
             try
             {
                 var relativePath = NormalizeVirtualPath(fileName);
+                if (IsLockTriggerPath(relativePath))
+                    return;
                 lock (_entriesLock)
                 {
                     if (_entries.TryGetValue(relativePath, out var entry))
@@ -231,6 +252,17 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         {
             lock (context.Sync)
             {
+                if (context.IsLockTrigger)
+                {
+                    var data = _lockTriggerBytes ?? Array.Empty<byte>();
+                    if (offset < data.LongLength)
+                    {
+                        bytesRead = (int)Math.Min(buffer.Length, data.LongLength - offset);
+                        data.AsSpan(checked((int)offset), bytesRead).CopyTo(buffer);
+                    }
+                    return DokanResult.Success;
+                }
+
                 if (_formatVersion >= 2)
                 {
                     bytesRead = _key.Use(key => ChunkedAesGcmFile.ReadAt(
@@ -266,6 +298,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
 
         if (info.Context is not VaultFileContext context || context.IsDirectory || offset < 0)
             return DokanResult.InvalidParameter;
+        if (context.IsLockTrigger)
+            return DokanResult.AccessDenied;
 
         try
         {
@@ -338,6 +372,14 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
                 return DokanResult.Success;
             }
 
+            if (IsLockTriggerPath(relativePath))
+            {
+                if (_lockTriggerBytes is null)
+                    return DokanResult.FileNotFound;
+                fileInfo = CreateLockTriggerInformation();
+                return DokanResult.Success;
+            }
+
             lock (_entriesLock)
             {
                 if (!_entries.TryGetValue(relativePath, out var entry))
@@ -399,6 +441,14 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
                     }
                     files.Add(CreateFileInformation(name, entry.PhysicalPath, entry.IsDirectory, size));
                 }
+
+                if (parentPath.Length == 0
+                    && _lockTriggerBytes is not null
+                    && !_entries.ContainsKey(LockTriggerFileName)
+                    && MatchesPattern(LockTriggerFileName, pattern))
+                {
+                    files.Add(CreateLockTriggerInformation());
+                }
             }
             return DokanResult.Success;
         }
@@ -416,6 +466,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
             return DokanResult.AccessDenied;
         try
         {
+            if (IsLockTriggerPath(NormalizeVirtualPath(fileName)))
+                return DokanResult.Success;
             if (TryGetEntry(NormalizeVirtualPath(fileName), out var entry))
             {
                 lock (entry.Sync)
@@ -442,6 +494,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
             return DokanResult.AccessDenied;
         try
         {
+            if (IsLockTriggerPath(NormalizeVirtualPath(fileName)))
+                return DokanResult.Success;
             if (TryGetEntry(NormalizeVirtualPath(fileName), out var entry))
             {
                 lock (entry.Sync)
@@ -470,7 +524,10 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
             return DokanResult.AccessDenied;
         try
         {
-            if (!TryGetEntry(NormalizeVirtualPath(fileName), out var entry))
+            var relativePath = NormalizeVirtualPath(fileName);
+            if (IsLockTriggerPath(relativePath))
+                return DokanResult.AccessDenied;
+            if (!TryGetEntry(relativePath, out var entry))
                 return DokanResult.FileNotFound;
             return entry.IsDirectory ? DokanResult.AccessDenied : DokanResult.Success;
         }
@@ -517,6 +574,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         var newPath = NormalizeVirtualPath(newName);
         try
         {
+            if (IsLockTriggerPath(oldPath) || IsLockTriggerPath(newPath))
+                return DokanResult.AccessDenied;
             lock (_entriesLock)
             {
                 if (!_entries.TryGetValue(oldPath, out var source))
@@ -826,6 +885,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
             return DokanResult.DiskFull;
         if (info.Context is not VaultFileContext context || context.IsDirectory)
             return DokanResult.InvalidParameter;
+        if (context.IsLockTrigger)
+            return DokanResult.AccessDenied;
 
         try
         {
@@ -925,6 +986,60 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
             return _entries.TryGetValue(relativePath, out entry!);
     }
 
+    private static bool IsLockTriggerPath(string relativePath) =>
+        relativePath.Equals(LockTriggerFileName, StringComparison.OrdinalIgnoreCase);
+
+    private FileInformation CreateLockTriggerInformation() => new()
+    {
+        FileName = LockTriggerFileName,
+        Attributes = FileAttributes.ReadOnly,
+        CreationTime = _lockTriggerTimestampUtc,
+        LastAccessTime = _lockTriggerTimestampUtc,
+        LastWriteTime = _lockTriggerTimestampUtc,
+        Length = _lockTriggerBytes?.Length ?? 0
+    };
+
+    private static byte[]? TryCreateLockTriggerShortcut()
+    {
+        var exePath = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+            return null;
+
+        var temporaryPath = Path.Combine(
+            Path.GetTempPath(),
+            "LocalCrypt-lock-" + Guid.NewGuid().ToString("N") + ".lnk");
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType is null)
+                return null;
+            dynamic shell = Activator.CreateInstance(shellType)!;
+            var shortcut = shell.CreateShortcut(temporaryPath);
+            shortcut.TargetPath = exePath;
+            shortcut.Arguments = "--lock";
+            shortcut.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            shortcut.IconLocation = exePath + ",0";
+            shortcut.Description = "Blocca LocalCrypt e smonta il volume";
+            shortcut.Save();
+            return File.ReadAllBytes(temporaryPath);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporaryPath))
+                    File.Delete(temporaryPath);
+            }
+            catch
+            {
+            }
+        }
+    }
+
     private static FileInformation CreateFileInformation(string name, string physicalPath, bool isDirectory, long length)
     {
         var fileInfo = new FileInfo(physicalPath);
@@ -1007,7 +1122,8 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         bool isDirectory,
         byte[] data,
         bool isChunked,
-        long length) : IDisposable
+        long length,
+        bool isLockTrigger = false) : IDisposable
     {
         private readonly object _sync = new();
         public object Sync => Entry?.Sync ?? _sync;
@@ -1015,6 +1131,7 @@ internal sealed class DokanVaultFileSystem : IDokanOperations, IDisposable
         public string RelativePath => Entry?.RelativePath ?? "";
         public bool IsDirectory { get; } = isDirectory;
         public bool IsChunked { get; } = isChunked;
+        public bool IsLockTrigger { get; } = isLockTrigger;
         public byte[] Data { get; set; } = data;
         public string? PhysicalPath => Entry?.PhysicalPath;
         public long Length { get; set; } = length;
